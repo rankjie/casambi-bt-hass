@@ -220,22 +220,25 @@ class NetworkEventsManager:
     ) -> None:
         if self._closing:
             return
+        network = self.networks.get(entry_id)
+        if network is None:
+            return
         if not self.archive_ready:
             self._dropped[entry_id] += 1
-            self.networks[entry_id]["has_gaps"] = True
+            network["has_gaps"] = True
             self._wake()
             return
         record = {
             "kind": kind,
             "entry_id": entry_id,
-            "connection_id": self.networks[entry_id]["connection_id"],
+            "connection_id": network["connection_id"],
             "time": now_ms() if time_ms is None else time_ms,
             "data": data,
         }
         try:
             self._queue.put_nowait(record)
         except asyncio.QueueFull:
-            self.networks[entry_id]["has_gaps"] = True
+            network["has_gaps"] = True
             self._failure = "ingress_overflow"
             self._gap_started = self._gap_started or now_ms()
             self._dropped[entry_id] += 1
@@ -277,7 +280,9 @@ class NetworkEventsManager:
 
     def set_state(self, entry_id: str, state: str) -> None:
         """Report an actual lifecycle transition without guessing connectivity."""
-        network = self.networks[entry_id]
+        network = self.networks.get(entry_id)
+        if network is None:
+            return
         if state in ("disconnected", "unloaded", "failed") and network["connection_id"]:
             self._submit(entry_id, "session_end", {})
         network["state"] = state
@@ -318,10 +323,13 @@ class NetworkEventsManager:
     async def _writer(self) -> None:
         while (first := await self._queue.get()) is not None:
             batch = [first]
+            stop_requested = False
             await asyncio.sleep(0.025)
             while len(batch) < 256 and not self._queue.empty():
                 item = self._queue.get_nowait()
-                assert item is not None
+                if item is None:
+                    stop_requested = True
+                    break
                 batch.append(item)
             dropped = dict(self._dropped)
             gaps = [
@@ -360,6 +368,9 @@ class NetworkEventsManager:
                 self._failure = None
                 self._gap_started = None
             self._wake()
+            if stop_requested:
+                self._queue.task_done()
+                return
         self._queue.task_done()
 
     async def flush(self) -> None:

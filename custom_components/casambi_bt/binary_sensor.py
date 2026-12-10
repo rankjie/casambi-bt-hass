@@ -1,5 +1,6 @@
 """Binary Sensor implementation for Casambi."""
 
+from collections.abc import Callable
 import logging
 
 from homeassistant.components.binary_sensor import (
@@ -8,7 +9,7 @@ from homeassistant.components.binary_sensor import (
     BinarySensorEntityDescription,
 )
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.core import HomeAssistant
+from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.entity import EntityCategory
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
@@ -61,6 +62,26 @@ class CasambiBinarySensorEntity(BinarySensorEntity, CasambiNetworkEntity):
     def __init__(self, api: CasambiApi, description: BinarySensorEntityDescription):
         """Initialize a Casambi Binary Sensor Entity."""
         super().__init__(api=api, description=description)
+        self._remove_connection_listener: Callable[[], None] | None = None
+
+    @callback
+    def _handle_connection_change(self) -> None:
+        if self.hass is not None:
+            self.schedule_update_ha_state(False)
+
+    async def async_added_to_hass(self) -> None:
+        """Subscribe to connectivity changes so status reflects live link state."""
+        await super().async_added_to_hass()
+        self._remove_connection_listener = self._api.register_connection_listener(
+            self._handle_connection_change
+        )
+
+    async def async_will_remove_from_hass(self) -> None:
+        """Unsubscribe from connectivity changes on removal."""
+        if self._remove_connection_listener is not None:
+            self._remove_connection_listener()
+            self._remove_connection_listener = None
+        await super().async_will_remove_from_hass()
 
     @property
     def is_on(self) -> bool:

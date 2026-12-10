@@ -93,6 +93,9 @@ def _write_bits(raw: bytearray, offset: int, length: int, value: int) -> None:
     byte_len = (length + offset % 8 + 7) // 8
     val_bytes = val_shifted.to_bytes(byte_len, byteorder="little", signed=False)
     clear_mask = ((1 << length) - 1) << (offset % 8)
+    required_len = offset // 8 + byte_len
+    if len(raw) < required_len:
+        raw.extend(bytes(required_len - len(raw)))
     for i in range(byte_len):
         byte_idx = offset // 8 + i
         mask_byte = (clear_mask >> (i * 8)) & 0xFF
@@ -102,8 +105,8 @@ def _write_bits(raw: bytearray, offset: int, length: int, value: int) -> None:
 async def _send_raw_state(api: CasambiApi, unit: Unit, raw: bytearray) -> None:
     """Send a full raw-state packet to the unit (bypasses UnitState abstraction)."""
     from CasambiBt._operation import OpCode  # private but stable across dev versions
-    await api.ensure_connected()
-    await api.casa._send(unit, bytes(raw), OpCode.SetState)
+    payload = bytes(raw)
+    await api.async_send(lambda: api.casa._send(unit, payload, OpCode.SetState))
 
 
 # ── Platform setup functions ──────────────────────────────────────────────────

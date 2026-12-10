@@ -1,6 +1,7 @@
 """Common functionality for entities."""
 
 from abc import ABCMeta
+from collections.abc import Callable
 from dataclasses import dataclass
 import logging
 from typing import Final, cast
@@ -66,7 +67,7 @@ class CasambiNetworkEntity(CasambiEntity, metaclass=ABCMeta):
     @property
     def unique_id(self) -> str:
         """Return the unique ID for this entity."""
-        name = f"{self._api.casa.networkId}"
+        name = f"{self._api.network_id}"
         if self._obj is not None:
             if isinstance(self._obj, CasambiScene):
                 name += "-scene"
@@ -79,10 +80,10 @@ class CasambiNetworkEntity(CasambiEntity, metaclass=ABCMeta):
     def device_info(self) -> DeviceInfo:
         """Return device information about this Casambi entity."""
         return DeviceInfo(
-            name=self._api.casa.networkName,
+            name=self._api.network_name,
             manufacturer="Casambi",
             model="Network",
-            identifiers={(DOMAIN, self._api.casa.networkId)},
+            identifiers={(DOMAIN, self._api.network_id)},
             connections={(device_registry.CONNECTION_BLUETOOTH, self._api.address)},
         )
 
@@ -102,14 +103,21 @@ class CasambiNetworkGroup(CasambiNetworkEntity, metaclass=ABCMeta):
         self._unit_map = dict(
             zip([u.deviceId for u in obj.units], obj.units, strict=True)
         )
+        self._last_known_online: dict[int, bool] = {
+            u.deviceId: bool(u.online) for u in obj.units
+        }
+        self._remove_connection_listener: Callable[[], None] | None = None
 
     @property
     def available(self) -> bool:
         """Return true if any of the units in the group is available."""
-        return super().available and (
-            self._api.is_classic_network
-            or any(unit.online for unit in self._unit_map.values())
-        )
+        if not super().available:
+            return False
+        if self._api.is_classic_network:
+            return True
+        if any(unit.online for unit in self._unit_map.values()):
+            return True
+        return self._api.in_reconnect_grace and any(self._last_known_online.values())
 
     @callback
     def _change_callback(self, unit: CasambiUnit) -> None:
@@ -121,21 +129,36 @@ class CasambiNetworkGroup(CasambiNetworkEntity, metaclass=ABCMeta):
         )
         if unit.state:
             self._unit_map[unit.deviceId] = unit
+            if self._api.available or unit.online:
+                self._last_known_online[unit.deviceId] = bool(unit.online)
         else:
             own_unit = self._unit_map[unit.deviceId]
             # This update doesn't have a state.
             # This can happen if the unit isn't online so only look at that part.
             own_unit._online = unit.online  # noqa: SLF001
+            if self._api.available or unit.online:
+                self._last_known_online[unit.deviceId] = bool(unit.online)
         return super()._change_callback(unit)
+
+    @callback
+    def _connection_callback(self) -> None:
+        if self.hass is not None:
+            self.schedule_update_ha_state(False)
 
     async def async_added_to_hass(self) -> None:
         """Run when the group is about to be added to hass."""
         group = cast("CasambiGroup", self._obj)
         for unit in group.units:
             self._api.register_unit_updates(unit, self._change_callback)
+        self._remove_connection_listener = self._api.register_connection_listener(
+            self._connection_callback
+        )
 
     async def async_will_remove_from_hass(self) -> None:
         """Run when the group will be removed from hass."""
+        if self._remove_connection_listener is not None:
+            self._remove_connection_listener()
+            self._remove_connection_listener = None
         group = cast("CasambiGroup", self._obj)
         for unit in group.units:
             self._api.unregister_unit_updates(unit, self._change_callback)
@@ -150,13 +173,15 @@ class CasambiUnitEntity(CasambiEntity, metaclass=ABCMeta):
         """Initialize Casambi Entity."""
         super().__init__(api, description, obj)
         self._last_state_raw_hex: str | None = None
+        self._last_known_online: bool = bool(obj.online)
+        self._remove_connection_listener: Callable[[], None] | None = None
 
     @property
     def unique_id(self) -> str:
         """Return an unique identifier for the unit."""
         unit = cast("CasambiUnit", self._obj)
         desc = cast("TypedEntityDescription", self.entity_description)
-        return f"{self._api.casa.networkId}-unit-{unit.uuid}-{desc.entity_type}"
+        return f"{self._api.network_id}-unit-{unit.uuid}-{desc.entity_type}"
 
     @property
     def device_info(self) -> DeviceInfo:
@@ -175,13 +200,19 @@ class CasambiUnitEntity(CasambiEntity, metaclass=ABCMeta):
     def available(self) -> bool:
         """Return True if the unit is available."""
         unit = cast("CasambiUnit", self._obj)
-        return super().available and (unit.online or self._api.is_classic_network)
+        if not super().available:
+            return False
+        if unit.online or self._api.is_classic_network:
+            return True
+        return self._api.in_reconnect_grace and self._last_known_online
 
     @callback
     def _change_callback(self, unit: CasambiUnit) -> None:
         _LOGGER.debug("Handling state change for unit %i", unit.deviceId)
         if unit.state:
             self._obj = unit
+            if self._api.available or unit.online:
+                self._last_known_online = bool(unit.online)
             if _LOGGER.isEnabledFor(logging.DEBUG):
                 state = unit.state
                 raw = getattr(state, "raw_state", None)
@@ -201,14 +232,27 @@ class CasambiUnitEntity(CasambiEntity, metaclass=ABCMeta):
             # This update doesn't have a state.
             # This can happen if the unit isn't online so only look at that part.
             own_unit._online = unit.online  # noqa: SLF001
+            if self._api.available or unit.online:
+                self._last_known_online = bool(unit.online)
         return super()._change_callback(unit)
+
+    @callback
+    def _connection_callback(self) -> None:
+        if self.hass is not None:
+            self.schedule_update_ha_state(False)
 
     async def async_added_to_hass(self) -> None:
         """Run when the unit is about to be added to hass."""
         unit = cast("CasambiUnit", self._obj)
         self._api.register_unit_updates(unit, self._change_callback)
+        self._remove_connection_listener = self._api.register_connection_listener(
+            self._connection_callback
+        )
 
     async def async_will_remove_from_hass(self) -> None:
         """Run when the unit will be removed from hass."""
+        if self._remove_connection_listener is not None:
+            self._remove_connection_listener()
+            self._remove_connection_listener = None
         unit = cast("CasambiUnit", self._obj)
         self._api.unregister_unit_updates(unit, self._change_callback)

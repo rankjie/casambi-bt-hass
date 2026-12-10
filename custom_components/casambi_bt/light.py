@@ -81,7 +81,7 @@ async def async_setup_entry(
     ]
 
     group_entities: list[CasambiLight] = []
-    if config_entry.data[CONF_IMPORT_GROUPS]:
+    if config_entry.data.get(CONF_IMPORT_GROUPS, False):
         group_entities = [CasambiLightGroup(casa_api, g) for g in casa_api.get_groups()]
 
     async_add_entities(light_entities + group_entities)
@@ -146,9 +146,8 @@ class CasambiLight(CasambiEntity, LightEntity, metaclass=ABCMeta):
         return ColorMode.UNKNOWN
 
     async def async_turn_off(self, **kwargs: Any) -> None:
-        """Turn the entity of."""
-        await self._api.ensure_connected()
-        await self._api.casa.setLevel(self._obj, 0)
+        """Turn the entity off."""
+        await self._api.async_send(lambda: self._api.casa.setLevel(self._obj, 0))
 
 
 class CasambiLightUnit(CasambiLight, CasambiUnitEntity):
@@ -174,9 +173,11 @@ class CasambiLightUnit(CasambiLight, CasambiUnitEntity):
         unit = cast("Unit", self._obj)
         if self.color_mode == ColorMode.ONOFF:
             return self._api.assumed_available
-        return self._api.assumed_available and (
-            unit.online or self._api.is_classic_network
-        )
+        if not self._api.assumed_available:
+            return False
+        if unit.online or self._api.is_classic_network:
+            return True
+        return self._api.in_reconnect_grace and self._last_known_online
 
     @property
     def is_on(self) -> bool:
@@ -266,7 +267,9 @@ class CasambiLightUnit(CasambiLight, CasambiUnitEntity):
 
         if set_state:
             try:
-                await self._api.casa.setUnitState(unit, state)
+                await self._api.async_send(
+                    lambda: self._api.casa.setUnitState(unit, state)
+                )
                 return
             except ProtocolError as err:
                 # Classic networks don't support EVO INVOCATION packets for SetState.
@@ -308,7 +311,10 @@ class CasambiLightUnit(CasambiLight, CasambiUnitEntity):
                         desired_brightness,
                         current_brightness,
                     )
-                    await self._api.casa.setLevel(unit, kwargs[ATTR_BRIGHTNESS])
+                    level = kwargs[ATTR_BRIGHTNESS]
+                    await self._api.async_send(
+                        lambda: self._api.casa.setLevel(unit, level)
+                    )
                     was_set = True
                     sent_level = True
                 else:
@@ -323,7 +329,10 @@ class CasambiLightUnit(CasambiLight, CasambiUnitEntity):
                     unit.deviceId,
                     kwargs[ATTR_RGB_COLOR],
                 )
-                await self._api.casa.setColor(unit, kwargs[ATTR_RGB_COLOR])
+                rgb_val = kwargs[ATTR_RGB_COLOR]
+                await self._api.async_send(
+                    lambda: self._api.casa.setColor(unit, rgb_val)
+                )
                 was_set = True
             elif ATTR_RGBW_COLOR in kwargs:
                 rgb, w = kwargs[ATTR_RGBW_COLOR][:3], kwargs[ATTR_RGBW_COLOR][3]
@@ -333,8 +342,12 @@ class CasambiLightUnit(CasambiLight, CasambiUnitEntity):
                     rgb,
                     w,
                 )
-                await self._api.casa.setColor(unit, rgb)
-                await self._api.casa.setWhite(unit, w)
+                await self._api.async_send(
+                    lambda: self._api.casa.setColor(unit, rgb)
+                )
+                await self._api.async_send(
+                    lambda: self._api.casa.setWhite(unit, w)
+                )
                 was_set = True
             if ATTR_COLOR_TEMP_KELVIN in kwargs:
                 _LOGGER.debug(
@@ -342,8 +355,9 @@ class CasambiLightUnit(CasambiLight, CasambiUnitEntity):
                     unit.deviceId,
                     kwargs[ATTR_COLOR_TEMP_KELVIN],
                 )
-                await self._api.casa.setTemperature(
-                    unit, kwargs[ATTR_COLOR_TEMP_KELVIN]
+                kelvin = kwargs[ATTR_COLOR_TEMP_KELVIN]
+                await self._api.async_send(
+                    lambda: self._api.casa.setTemperature(unit, kelvin)
                 )
                 was_set = True
             if ATTR_XY_COLOR in kwargs:
@@ -352,23 +366,26 @@ class CasambiLightUnit(CasambiLight, CasambiUnitEntity):
                     unit.deviceId,
                     kwargs[ATTR_XY_COLOR],
                 )
-                await self._api.casa.setColorXY(unit, kwargs[ATTR_XY_COLOR])
+                xy_val = kwargs[ATTR_XY_COLOR]
+                await self._api.async_send(
+                    lambda: self._api.casa.setColorXY(unit, xy_val)
+                )
                 was_set = True
 
             if not was_set:
                 if desired_brightness is None or desired_brightness > 0:
-                    await self._api.casa.turnOn(self._obj)
+                    await self._api.async_send(lambda: self._api.casa.turnOn(self._obj))
                 else:
-                    await self._api.casa.setLevel(unit, 0)
+                    await self._api.async_send(lambda: self._api.casa.setLevel(unit, 0))
             elif not was_on_before and not sent_level and (
                 desired_brightness is None or desired_brightness > 0
             ):
                 # Ensure the unit turns on when setting non-dimmer attributes while it was off,
                 # even if HA included brightness in kwargs but it didn't actually change.
-                await self._api.casa.turnOn(self._obj)
+                await self._api.async_send(lambda: self._api.casa.turnOn(self._obj))
             return
 
-        await self._api.casa.turnOn(self._obj)
+        await self._api.async_send(lambda: self._api.casa.turnOn(self._obj))
 
     async def _async_set_onoff_state(self, on: bool) -> None:
         """Set an ONOFF-only unit through state bytes on EVO networks."""
@@ -376,22 +393,24 @@ class CasambiLightUnit(CasambiLight, CasambiUnitEntity):
         unit = cast("Unit", self._obj)
         if self._api.is_classic_network:
             if on:
-                await self._api.casa.turnOn(unit)
+                await self._api.async_send(lambda: self._api.casa.turnOn(unit))
             else:
-                await self._api.casa.setLevel(unit, 0)
+                await self._api.async_send(lambda: self._api.casa.setLevel(unit, 0))
             return
 
         state = UnitState()
         state.onoff = on
         try:
-            await self._api.casa.setUnitState(unit, state)
+            await self._api.async_send(
+                lambda: self._api.casa.setUnitState(unit, state)
+            )
         except ProtocolError as err:
             if "Classic networks" not in str(err):
                 raise
             if on:
-                await self._api.casa.turnOn(unit)
+                await self._api.async_send(lambda: self._api.casa.turnOn(unit))
             else:
-                await self._api.casa.setLevel(unit, 0)
+                await self._api.async_send(lambda: self._api.casa.setLevel(unit, 0))
 
     async def async_turn_off(self, **kwargs: Any) -> None:
         """Turn off the unit."""
@@ -461,14 +480,16 @@ class CasambiLightGroup(CasambiLight, CasambiNetworkGroup):
 
     @property
     def rgbw_color(self) -> tuple[int, int, int, int] | None:
-        """Return the rgw color of the first fitting unit of the group."""
+        """Return the rgbw color of the first fitting unit of the group."""
         for unit in self._unit_map.values():
             if (
                 unit.unitType.get_control(UnitControlType.RGB)
                 and unit.unitType.get_control(UnitControlType.WHITE)
                 and unit.state is not None
+                and unit.state.rgb is not None
+                and unit.state.white is not None
             ):
-                return (*unit.state.rgb, unit.state.white)  # type: ignore[misc]
+                return (*unit.state.rgb, unit.state.white)
         return None
 
     @property
@@ -495,21 +516,28 @@ class CasambiLightGroup(CasambiLight, CasambiNetworkGroup):
         await self._api.ensure_connected()
         was_set = False
         if ATTR_BRIGHTNESS in kwargs:
-            await self._api.casa.setLevel(self._obj, kwargs[ATTR_BRIGHTNESS])
+            level = kwargs[ATTR_BRIGHTNESS]
+            await self._api.async_send(lambda: self._api.casa.setLevel(self._obj, level))
             was_set = True
         if ATTR_RGB_COLOR in kwargs:
-            await self._api.casa.setColor(self._obj, kwargs[ATTR_RGB_COLOR])
+            rgb_val = kwargs[ATTR_RGB_COLOR]
+            await self._api.async_send(
+                lambda: self._api.casa.setColor(self._obj, rgb_val)
+            )
             was_set = True
         elif ATTR_RGBW_COLOR in kwargs:
             rgb, w = kwargs[ATTR_RGBW_COLOR][:3], kwargs[ATTR_RGBW_COLOR][3]
-            await self._api.casa.setColor(self._obj, rgb)
-            await self._api.casa.setWhite(self._obj, w)
+            await self._api.async_send(lambda: self._api.casa.setColor(self._obj, rgb))
+            await self._api.async_send(lambda: self._api.casa.setWhite(self._obj, w))
             was_set = True
 
         if not was_set:
-            await self._api.casa.turnOn(self._obj)
+            await self._api.async_send(lambda: self._api.casa.turnOn(self._obj))
         elif ATTR_BRIGHTNESS not in kwargs:
             # Sync brightness for group so that everything turns on.
             # This might be a bit confusing because the rest isn't synced.
-            if self.brightness is not None:
-                await self._api.casa.setLevel(self._obj, self.brightness)
+            brightness = self.brightness
+            if brightness is not None:
+                await self._api.async_send(
+                    lambda: self._api.casa.setLevel(self._obj, brightness)
+                )

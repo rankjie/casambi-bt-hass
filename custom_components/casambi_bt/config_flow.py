@@ -11,6 +11,7 @@ from CasambiBt import Casambi
 from CasambiBt.errors import (
     AuthenticationError,
     CloudUnavailableError,
+    ConnectionStateError,
     NetworkNotFoundError,
     NetworkOnlineUpdateNeededError,
     OfflineBackupError,
@@ -94,18 +95,23 @@ async def _validate_input(hass: HomeAssistant, data: dict[str, Any]) -> dict[str
     if not bt_device:
         raise NetworkNotFoundError
 
-    await casa.invalidateCache(data[CONF_ADDRESS])
-    await casa.connect(
-        bt_device, data[CONF_PASSWORD], networkAddress=data[CONF_ADDRESS]
-    )
+    # Clear only the cached session so credentials are freshly validated
+    # without deleting working offline network keys if validation fails.
+    if hasattr(casa, "clearSession"):
+        await casa.clearSession(data[CONF_ADDRESS])
+    else:
+        await casa.invalidateCache(data[CONF_ADDRESS])
     try:
+        await casa.connect(
+            bt_device, data[CONF_PASSWORD], networkAddress=data[CONF_ADDRESS]
+        )
         return {
             "title": casa.networkName,
             "id": data[CONF_ADDRESS],
             "unit_names": {unit.deviceId: unit.name for unit in casa.units},
         }
     finally:
-        # Release the GATT connection before HA sets up the entry.
+        # Release the GATT connection even if connect() failed partway through.
         await casa.disconnect()
 
 
@@ -271,9 +277,12 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             entry = self._get_reconfigure_entry()
             data = entry.data
             api = self.hass.data.get(DOMAIN, {}).get(entry.entry_id)
-            unit_names = (
-                {unit.deviceId: unit.name for unit in api.casa.units} if api else {}
-            )
+            unit_names = {}
+            if api:
+                try:
+                    unit_names = {unit.deviceId: unit.name for unit in api.casa.units}
+                except (ConnectionStateError, AttributeError):
+                    unit_names = {}
         else:
             assert self._network_data is not None
             assert self._network_info is not None

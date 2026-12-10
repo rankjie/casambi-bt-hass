@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import math
 from typing import cast
 
@@ -23,6 +24,7 @@ from . import CasambiApi
 from .const import DOMAIN
 from .entities import CasambiUnitEntity
 
+_LOGGER = logging.getLogger(__name__)
 THERMAL_STATES = {0: "normal", 1: "was_overheated", 2: "overheated"}
 _BATTERY_CURVE = (100, 96, 88, 79, 68, 57, 46, 35, 24, 12, 1)
 DESCRIPTIONS = {
@@ -74,7 +76,12 @@ async def async_setup_entry(
     for unit in api.casa.units:
         profile = unit.unitType.eventProfile
         if profile is None:
-            raise ValueError(f"Fixture {unit.unitType.id} has no event profile")
+            _LOGGER.warning(
+                "Skipping diagnostic sensors for unit %s (fixture %s has no cached event profile)",
+                unit.deviceId,
+                unit.unitType.id,
+            )
+            continue
         for index, control in enumerate(profile["controls"]):
             if control["type"] in DESCRIPTIONS and control["length"]:
                 entities.append(
@@ -99,7 +106,7 @@ class CasambiDiagnosticSensor(CasambiUnitEntity, SensorEntity):
         """Identify separate controls without depending on editable names."""
         unit = cast("Unit", self._obj)
         return (
-            f"{self._api.casa.networkId}-unit-{unit.uuid}"
+            f"{self._api.network_id}-unit-{unit.uuid}"
             f"-diagnostic-{self._kind}-{self._control_index}"
         )
 

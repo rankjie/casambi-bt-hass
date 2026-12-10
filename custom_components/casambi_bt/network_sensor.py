@@ -40,7 +40,7 @@ class CasambiNetworkConfigSensor(SensorEntity):
         # Set entity attributes
         self._attr_has_entity_name = True
         self._attr_name = "Network Configuration"
-        self._attr_unique_id = f"{api.casa.networkId}-network-config"
+        self._attr_unique_id = f"{api.network_id}-network-config"
         self._attr_icon = "mdi:network"
         self._attr_entity_category = EntityCategory.DIAGNOSTIC
         
@@ -51,8 +51,8 @@ class CasambiNetworkConfigSensor(SensorEntity):
         from homeassistant.helpers.device_registry import DeviceInfo
         
         return DeviceInfo(
-            identifiers={(DOMAIN, self._api.casa.networkId)},
-            name=self._api.casa.networkName,
+            identifiers={(DOMAIN, self._api.network_id)},
+            name=self._api.network_name,
             manufacturer="Casambi",
             model="Network",
             connections={(device_registry.CONNECTION_BLUETOOTH, self._api.address)},
@@ -79,8 +79,8 @@ class CasambiNetworkConfigSensor(SensorEntity):
         # Note: Home Assistant will automatically handle JSON serialization
         return {
             "raw_network_data": raw_data,
-            "network_name": self._api.casa.networkName,
-            "network_id": self._api.casa.networkId,
+            "network_name": self._api.network_name,
+            "network_id": self._api.network_id,
             "revision": raw_data.get("network", {}).get("revision"),
             "protocol_version": raw_data.get("network", {}).get("protocolVersion"),
             "unit_count": len(raw_data.get("network", {}).get("units", [])),

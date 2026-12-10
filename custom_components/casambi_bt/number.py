@@ -43,7 +43,7 @@ async def async_setup_entry(
     ]
 
     group_entities: list[CasambiVerticalNumber] = []
-    if config_entry.data[CONF_IMPORT_GROUPS]:
+    if config_entry.data.get(CONF_IMPORT_GROUPS, False):
         for g in casa_api.get_groups():
             has_vert = False
             for u in g.units:
@@ -86,8 +86,10 @@ class CasambiVerticalNumber(CasambiEntity, NumberEntity, metaclass=ABCMeta):
 
     async def async_set_native_value(self, value: float) -> None:
         """Set the vertical value."""
-        await self._api.ensure_connected()
-        await self._api.casa.setVertical(self._obj, int(value))
+        vertical = int(value)
+        await self._api.async_send(
+            lambda: self._api.casa.setVertical(self._obj, vertical)
+        )
 
 
 class CasambiVerticalNumberUnit(CasambiVerticalNumber, CasambiUnitEntity):

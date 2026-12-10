@@ -218,7 +218,7 @@ class CasambiButtonActionSensor(SensorEntity):
         # Set entity attributes
         self._attr_has_entity_name = True
         self._attr_name = f"Button {button_number} Action"
-        self._attr_unique_id = f"{api.casa.networkId}-unit-{unit.uuid}-button-{button_number}"
+        self._attr_unique_id = f"{api.network_id}-unit-{unit.uuid}-button-{button_number}"
         self._attr_icon = "mdi:button-cursor"
         self._attr_entity_category = EntityCategory.DIAGNOSTIC
     
@@ -294,7 +294,7 @@ class CasambiSwitchRawConfigSensor(SensorEntity):
         # Set entity attributes
         self._attr_has_entity_name = True
         self._attr_name = "Switch Configuration"
-        self._attr_unique_id = f"{api.casa.networkId}-unit-{unit.uuid}-switch-config"
+        self._attr_unique_id = f"{api.network_id}-unit-{unit.uuid}-switch-config"
         self._attr_icon = "mdi:cog"
         self._attr_entity_category = EntityCategory.DIAGNOSTIC
     
@@ -360,7 +360,7 @@ class CasambiSwitchSettingsSensor(SensorEntity):
         # Set entity attributes
         self._attr_has_entity_name = True
         self._attr_name = "Switch Settings"
-        self._attr_unique_id = f"{api.casa.networkId}-unit-{unit.uuid}-switch-settings"
+        self._attr_unique_id = f"{api.network_id}-unit-{unit.uuid}-switch-settings"
         self._attr_icon = "mdi:toggle-switch"
         self._attr_entity_category = EntityCategory.DIAGNOSTIC
     

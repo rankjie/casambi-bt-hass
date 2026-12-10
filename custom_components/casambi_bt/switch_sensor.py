@@ -56,19 +56,26 @@ class CasambiSwitchSensor(SensorEntity):
         # Set entity attributes
         self._attr_has_entity_name = True
         self._attr_name = "Last Event"
-        self._attr_unique_id = f"{api.casa.networkId}-unit-{unit.uuid}-last-event"
+        self._attr_unique_id = f"{api.network_id}-unit-{unit.uuid}-last-event"
         self._attr_icon = "mdi:button-pointer"
         self._attr_entity_category = EntityCategory.DIAGNOSTIC
         
         # Store last event data
         self._last_event_data: dict[str, Any] = {}
-        
-        # Register for switch events
-        self._api.register_switch_event_callback(self._handle_switch_event)
+        self._callback_registered = False
+    
+    async def async_added_to_hass(self) -> None:
+        """Register switch event handler once entity is attached to hass."""
+        await super().async_added_to_hass()
+        if not self._callback_registered:
+            self._api.register_switch_event_callback(self._handle_switch_event)
+            self._callback_registered = True
     
     async def async_will_remove_from_hass(self) -> None:
         """Unregister handlers when entity is removed."""
-        self._api.unregister_switch_event_callback(self._handle_switch_event)
+        if self._callback_registered:
+            self._api.unregister_switch_event_callback(self._handle_switch_event)
+            self._callback_registered = False
         await super().async_will_remove_from_hass()
     
     @callback
@@ -87,7 +94,8 @@ class CasambiSwitchSensor(SensorEntity):
         self._last_event_data = event_data
         
         # Update the entity state
-        self.async_write_ha_state()
+        if self.hass is not None:
+            self.async_write_ha_state()
     
     @property
     def device_info(self):
@@ -163,7 +171,7 @@ class CasambiSwitchUnitIdSensor(SensorEntity):
         # Set entity attributes
         self._attr_has_entity_name = True
         self._attr_name = "Unit ID"
-        self._attr_unique_id = f"{api.casa.networkId}-unit-{unit.uuid}-unit-id"
+        self._attr_unique_id = f"{api.network_id}-unit-{unit.uuid}-unit-id"
         self._attr_icon = "mdi:identifier"
         self._attr_entity_category = EntityCategory.DIAGNOSTIC
         self._attr_native_value = str(unit.deviceId)
