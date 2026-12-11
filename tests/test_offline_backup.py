@@ -229,9 +229,22 @@ async def _import(hass, tmp_path, content: str):
     with patch(
         "custom_components.casambi_bt.config_flow.process_uploaded_file", uploaded
     ):
-        return await hass.config_entries.flow.async_configure(
+        result = await hass.config_entries.flow.async_configure(
             result["flow_id"], {"backup": FILE_ID}
         )
+    if result["type"] is FlowResultType.MENU and result["step_id"] == "transport":
+        result = await hass.config_entries.flow.async_configure(
+            result["flow_id"], {"next_step_id": "gateway"}
+        )
+        default_gw = next(
+            k.default() if callable(k.default) else k.default
+            for k in result["data_schema"].schema
+            if getattr(k, "schema", None) == "gateway_address"
+        )
+        result = await hass.config_entries.flow.async_configure(
+            result["flow_id"], {"gateway_address": default_gw}
+        )
+    return result
 
 
 async def _fresh_install(hass, entry) -> None:
@@ -264,6 +277,7 @@ async def test_backup_file_restores_without_cloud_or_bluetooth(
         "address": ADDRESS,
         "password": PASSWORD,
         "import_groups": True,
+        "transport": "bluetooth",
         "gateway_address": "AA:BB:CC:DD:EE:02",
     }
     await hass.async_block_till_done(wait_background_tasks=True)

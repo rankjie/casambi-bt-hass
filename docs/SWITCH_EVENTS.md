@@ -73,7 +73,16 @@ If you see multiple events with different `unit_id` values, verify the correct o
 **Button Numbers**: Button numbers in events match the Casambi app (1-4). Always test each physical button first to verify which button number it generates.
 
 ### Event Reliability
-Bluetooth is still best-effort, but the Casambi protocol itself includes retransmits and the parser handles duplicates/missed edges significantly better than naive advertisement listening.
+Bluetooth is still best-effort, and while the Casambi protocol includes mesh retransmits and this parser suppresses duplicates cleanly, **wireless (battery) switches have a known Casambi Evolution firmware limitation on short clicks**:
+
+- Wireless `ButtonEvent` frames (`target_type=0x06`, `flags=0x0803`) are sent with `unique=0` and a 1-second lifetime. In Evolution firmware (`v46.1` `0x1563c`), non-unique frames deduplicate by `(opcode, target)` (same switch + button) and overwrite the slot in-place when a newer frame with smaller `age` arrives.
+- During a quick tap (~130–200 ms), the `release` frame can overwrite the `press` frame in the gateway's (or a relay's) invocation table before GATT flushes the `press`. Enabling full-mesh mirroring (`flags=0x03`) does not remove this overwrite because `0x06`/`0x12` frames were already passed by the standard filter.
+- Because mains nodes mirror wireless switch actions via `NotifyInput` (`target_type=0x12`) only for `release`, `hold`, and `release_after_hold` (never `press`), `button_release` has dual-source redundancy while `button_press` relies solely on `ButtonEvent`.
+
+**Recommended mitigations for wireless switches:**
+1. **Use `button_release` instead of `button_press`** for short-press automations whenever firing on finger-up is acceptable (the supplied blueprints already work well with release/hold patterns).
+2. **Pin the GATT connection node near the switch** via **Settings → Devices & Services → Casambi Bluetooth → Reconfigure**, selecting a mains-powered Casambi unit physically close to the wireless switch to minimize relay delay.
+3. Wired switches report both `press` (`0x01`) and `release` (`0x02`) via `NotifyInput` and are not affected by this wireless press asymmetry.
 
 ## Example Event Data
 Here are examples of different switch events in Home Assistant:

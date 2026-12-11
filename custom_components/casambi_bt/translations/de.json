@@ -14,6 +14,7 @@
             "invalid_auth": "Anmeldung ungültig",
             "unknown": "Unerwarteter Fehler",
             "gateway_unavailable": "Der ausgewählte Knoten ist nicht mehr erreichbar. Wähle einen anderen Knoten oder die Netzwerkadresse.",
+            "dongle_not_found": "Bitte wähle oder gib einen gültigen USB-Seriell-Port für den nRF52840-Dongle an.",
             "invalid_backup": "Diese Datei ist keine Casambi-Bluetooth-Sicherung.",
             "cloud_unavailable": "Die Casambi-Cloud ist nicht erreichbar und das Netzwerk ist nicht zwischengespeichert."
         },
@@ -21,8 +22,8 @@
             "user": {
                 "title": "Casambi-Netzwerk hinzufügen",
                 "menu_options": {
-                    "cloud": "Casambi-Cloud",
-                    "backup": "Sicherungsdatei"
+                    "cloud": "Neue Einrichtung (Casambi-Cloud)",
+                    "backup": "Sicherungsdatei importieren"
                 }
             },
             "cloud": {
@@ -33,6 +34,31 @@
                 },
                 "title": "Casambi Netzwerk einrichten",
                 "description": "Die Bluetooth MAC Adresse (Netzwerk ID) findest du in den Details deiner Lampen in der Casambi App."
+            },
+            "transport": {
+                "title": "Verbindungsart wählen",
+                "description": "Wähle aus, wie Home Assistant mit diesem Casambi-Netzwerk verbunden wird.",
+                "menu_options": {
+                    "gateway": "Bluetooth (BLE GATT)",
+                    "dongle_config": "RF Mesh (nRF52840 USB Dongle)"
+                }
+            },
+            "reconfigure": {
+                "title": "Verbindungsart",
+                "description": "Wechsle zwischen Bluetooth (BLE GATT) und RF Mesh (nRF52840 USB Dongle), ohne Geräte oder Entitäten zu verlieren.",
+                "menu_options": {
+                    "gateway": "Bluetooth (BLE GATT)",
+                    "dongle_config": "RF Mesh (nRF52840 USB Dongle)"
+                }
+            },
+            "dongle_config": {
+                "title": "RF Mesh (nRF52840 USB Dongle)",
+                "description": "Konfiguriere den nRF52840 USB-Dongle für das Netzwerk {network_address}.",
+                "data": {
+                    "dongle_port": "USB-Seriell-Port",
+                    "dongle_tx_enabled": "Aktive RF-Steuerung (TX) aktivieren",
+                    "dongle_unit_id": "Virtuelle Mesh-Unit-ID (0 = Auto)"
+                }
             },
             "backup": {
                 "title": "Aus einer Sicherungsdatei wiederherstellen",

@@ -145,6 +145,8 @@ class EventStore:
                             "button",
                             "input_action",
                             "opcode_name",
+                            "target_type_name",
+                            "target_name",
                         )
                     ).casefold()
                     cursor = self._db.execute(

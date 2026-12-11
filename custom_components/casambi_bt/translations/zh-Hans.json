@@ -4,8 +4,8 @@
       "user": {
         "title": "添加 Casambi 网络",
         "menu_options": {
-          "cloud": "Casambi 云端",
-          "backup": "备份文件"
+          "cloud": "新增配置（Casambi 云端）",
+          "backup": "导入备份文件"
         }
       },
       "cloud": {
@@ -14,6 +14,31 @@
           "address": "网络蓝牙地址（Network ID）",
           "password": "网络密码",
           "import_groups": "导入群组"
+        }
+      },
+      "transport": {
+        "title": "选择连接方式",
+        "description": "选择 Home Assistant 接入此 Casambi 网络的方式。",
+        "menu_options": {
+          "gateway": "蓝牙（BLE GATT）",
+          "dongle_config": "RF Mesh（nRF52840 USB Dongle）"
+        }
+      },
+      "reconfigure": {
+        "title": "切换连接方式",
+        "description": "可在蓝牙（BLE GATT）与 RF Mesh（nRF52840 USB Dongle）之间无缝切换，保留所有设备、实体与历史记录。",
+        "menu_options": {
+          "gateway": "蓝牙（BLE GATT）",
+          "dongle_config": "RF Mesh（nRF52840 USB Dongle）"
+        }
+      },
+      "dongle_config": {
+        "title": "RF Mesh（nRF52840 USB Dongle）设置",
+        "description": "为网络 {network_address} 配置已刷写固件的 nRF52840 USB Dongle。关闭主动 RF 控制后将仅作为被动 Mesh 事件监听器运行。",
+        "data": {
+          "dongle_port": "USB 串口设备",
+          "dongle_tx_enabled": "启用主动 RF 控制（关闭则仅被动监听）",
+          "dongle_unit_id": "虚拟 Mesh 节点 ID（0 = 自动分配）"
         }
       },
       "backup": {
@@ -42,6 +67,7 @@
       "invalid_auth": "网络密码错误。",
       "unknown": "发生意外错误。",
       "gateway_unavailable": "所选节点当前已不可达，请选择其他节点或网络地址。",
+      "dongle_not_found": "请选择或输入有效的 nRF52840 USB 串口设备路径。",
       "invalid_backup": "该文件不是 Casambi Bluetooth 备份。",
       "cloud_unavailable": "无法连接 Casambi 云端，且本地没有该网络的缓存。"
     },

@@ -12,6 +12,13 @@ PLATFORMS = [Platform.BINARY_SENSOR, Platform.BUTTON, Platform.COVER, Platform.L
 CONF_IMPORT_GROUPS: Final = "import_groups"
 CONF_GATEWAY_ADDRESS: Final = "gateway_address"
 CONF_BACKUP: Final = "backup"
+CONF_TRANSPORT: Final = "transport"
+CONF_DONGLE_PORT: Final = "dongle_port"
+CONF_DONGLE_UNIT_ID: Final = "dongle_unit_id"
+CONF_DONGLE_TX_ENABLED: Final = "dongle_tx_enabled"
+
+TRANSPORT_BLUETOOTH: Final = "bluetooth"
+TRANSPORT_DONGLE: Final = "dongle"
 
 # The network starts from its cached configuration; the cloud is only checked
 # for changes in the background at this interval.

@@ -127,6 +127,33 @@ async def test_projection_preserves_button_identity_and_excludes_unparsed_buffer
     assert row["input_action"] == "release"
     assert row["input_value16"] is None
 
+    mirrored = project_event(
+        {
+            "time": 1_700_000_000_099,
+            "timestamp": "2026-10-22T12:00:00+02:00",
+            "unit": 8,
+            "name": "Controller",
+            "type": "invocation",
+            "value": "SetLevel 100.0 % (255) -> Group #2 (Living Room)",
+            "source": "invocation",
+            "source_stream": "invocation",
+            "opcode": 1,
+            "opcode_name": "FunctionSetLevel",
+            "target": 0x0202,
+            "target_type": 2,
+            "target_type_name": "group",
+            "target_id": 2,
+            "target_name": "Living Room",
+            "target_units": [10, 12],
+            "raw_packet": "unparsed-synthetic",
+        }
+    )
+    assert mirrored["target_type_name"] == "group"
+    assert mirrored["target_id"] == 2
+    assert mirrored["target_name"] == "Living Room"
+    assert mirrored["target_units"] == [10, 12]
+    assert "unparsed-synthetic" not in json.dumps(mirrored)
+
 
 async def test_archive_search_export_range_and_restart_have_no_live_window_limit(
     tmp_path,

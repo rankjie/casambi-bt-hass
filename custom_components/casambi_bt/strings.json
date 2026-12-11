@@ -4,8 +4,8 @@
       "user": {
         "title": "Add a Casambi network",
         "menu_options": {
-          "cloud": "Casambi cloud",
-          "backup": "Backup file"
+          "cloud": "New setup (Casambi cloud)",
+          "backup": "Import backup file"
         }
       },
       "cloud": {
@@ -14,6 +14,31 @@
           "address": "Address (Casambi NetworkID)",
           "password": "[%key:common::config_flow::data::password%]",
           "import_groups": "Import groups?"
+        }
+      },
+      "transport": {
+        "title": "Choose connection method",
+        "description": "Select how Home Assistant connects to this Casambi network.",
+        "menu_options": {
+          "gateway": "Bluetooth (BLE GATT)",
+          "dongle_config": "RF Mesh (nRF52840 USB Dongle)"
+        }
+      },
+      "reconfigure": {
+        "title": "Connection method",
+        "description": "Switch between Bluetooth (BLE GATT) and direct RF Mesh (nRF52840 USB Dongle) while keeping all devices, entities, and history intact.",
+        "menu_options": {
+          "gateway": "Bluetooth (BLE GATT)",
+          "dongle_config": "RF Mesh (nRF52840 USB Dongle)"
+        }
+      },
+      "dongle_config": {
+        "title": "RF Mesh (nRF52840 USB Dongle)",
+        "description": "Configure the flashed nRF52840 USB Dongle for network {network_address}. Disable active RF control to run as a passive RF mesh sniffer.",
+        "data": {
+          "dongle_port": "USB serial port",
+          "dongle_tx_enabled": "Enable active RF control (TX)",
+          "dongle_unit_id": "Virtual mesh unit ID (0 = Auto)"
         }
       },
       "backup": {
@@ -41,6 +66,7 @@
       "invalid_auth": "[%key:common::config_flow::error::invalid_auth%]",
       "unknown": "[%key:common::config_flow::error::unknown%]",
       "gateway_unavailable": "The selected node is no longer reachable. Choose another node or the network address.",
+      "dongle_not_found": "Please select or enter a valid USB serial port for the nRF52840 dongle.",
       "invalid_backup": "This file isn't a Casambi Bluetooth backup.",
       "cloud_unavailable": "The Casambi cloud can't be reached and the network isn't cached."
     },

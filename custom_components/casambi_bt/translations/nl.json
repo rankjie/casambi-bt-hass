@@ -14,6 +14,7 @@
             "invalid_auth": "Foutieve authenticatie",
             "unknown": "Onverwachte fout",
             "gateway_unavailable": "Het gekozen knooppunt is niet meer bereikbaar. Kies een ander knooppunt of het netwerkadres.",
+            "dongle_not_found": "Selecteer of vul een geldige USB-seriële poort in voor de nRF52840-dongle.",
             "invalid_backup": "Dit bestand is geen Casambi Bluetooth-back-up.",
             "cloud_unavailable": "De Casambi-cloud is niet bereikbaar en het netwerk staat niet in de cache."
         },
@@ -21,8 +22,8 @@
             "user": {
                 "title": "Casambi-netwerk toevoegen",
                 "menu_options": {
-                    "cloud": "Casambi-cloud",
-                    "backup": "Back-upbestand"
+                    "cloud": "Nieuwe configuratie (Casambi-cloud)",
+                    "backup": "Back-upbestand importeren"
                 }
             },
             "cloud": {
@@ -32,6 +33,31 @@
                     "password": "Wachtwoord"
                 },
                 "title": "Configureer uw Casambi netwerk"
+            },
+            "transport": {
+                "title": "Verbindingsmethode kiezen",
+                "description": "Kies hoe Home Assistant verbinding maakt met dit Casambi-netwerk.",
+                "menu_options": {
+                    "gateway": "Bluetooth (BLE GATT)",
+                    "dongle_config": "RF Mesh (nRF52840 USB Dongle)"
+                }
+            },
+            "reconfigure": {
+                "title": "Verbindingsmethode",
+                "description": "Schakel tussen Bluetooth (BLE GATT) en RF Mesh (nRF52840 USB Dongle) met behoud van alle apparaten en entiteiten.",
+                "menu_options": {
+                    "gateway": "Bluetooth (BLE GATT)",
+                    "dongle_config": "RF Mesh (nRF52840 USB Dongle)"
+                }
+            },
+            "dongle_config": {
+                "title": "RF Mesh (nRF52840 USB Dongle)",
+                "description": "Configureer de nRF52840 USB-dongle voor netwerk {network_address}.",
+                "data": {
+                    "dongle_port": "USB-seriële poort",
+                    "dongle_tx_enabled": "Actieve RF-besturing (TX) inschakelen",
+                    "dongle_unit_id": "Virtueel mesh-unit-ID (0 = Auto)"
+                }
             },
             "backup": {
                 "title": "Herstellen vanuit een back-upbestand",

@@ -361,7 +361,7 @@ class CasambiEventsPanel extends HTMLElement {
     this.$("detail-title").textContent=`${event.name}${event.unit==null?"":` · Unit #${event.unit}`}`;
     this.$("detail-description").textContent=inputText(event,this.s);
     const fields=this.$("detail-fields"); fields.replaceChildren();
-    const keys=["timestamp","source","source_stream","unit_id","button","button_index","input_action","control","numeric_value","opcode","opcode_name","origin_unit_id","origin_counter","origin_handle","target","target_type","age","lifetime","invocation_flags","packet_sequence","arrival_sequence","interpreted_payload_hex","connection_id"];
+    const keys=["timestamp","source","source_stream","unit_id","button","button_index","input_action","control","numeric_value","opcode","opcode_name","origin_unit_id","origin_counter","origin_handle","target","target_type","target_type_name","target_id","target_name","target_units","age","lifetime","invocation_flags","packet_sequence","arrival_sequence","interpreted_payload_hex","connection_id"];
     for (const key of keys) if (key in event) {
       const dt=document.createElement("dt"),dd=document.createElement("dd"); dt.textContent=key; dd.textContent=event[key]===null?"null":String(event[key]); fields.append(dt,dd);
     }

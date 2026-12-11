@@ -7,14 +7,17 @@ import json
 import logging
 from typing import Any
 
+import CasambiBt
 from CasambiBt import Casambi
 from CasambiBt.errors import (
     AuthenticationError,
+    BluetoothError,
     CloudUnavailableError,
     ConnectionStateError,
     NetworkNotFoundError,
     NetworkOnlineUpdateNeededError,
     OfflineBackupError,
+    ProtocolError,
 )
 import voluptuous as vol
 
@@ -35,7 +38,18 @@ from homeassistant.helpers.httpx_client import get_async_client
 
 from . import credentials_rejected, get_cache_dir
 from .backup import InvalidBackupError, async_restore_backup
-from .const import CONF_BACKUP, CONF_GATEWAY_ADDRESS, CONF_IMPORT_GROUPS, DOMAIN
+from .const import (
+    CONF_BACKUP,
+    CONF_DONGLE_PORT,
+    CONF_DONGLE_TX_ENABLED,
+    CONF_DONGLE_UNIT_ID,
+    CONF_GATEWAY_ADDRESS,
+    CONF_IMPORT_GROUPS,
+    CONF_TRANSPORT,
+    DOMAIN,
+    TRANSPORT_BLUETOOTH,
+    TRANSPORT_DONGLE,
+)
 from .gateway import async_get_gateways
 
 _LOGGER = logging.getLogger(__name__)
@@ -69,25 +83,145 @@ def _read_backup_file(hass: HomeAssistant, file_id: str) -> Any:
         return json.loads(path.read_text(encoding="utf-8"))
 
 
+def _discover_dongle_ports() -> list[Any]:
+    """List local USB serial ports, ordering Casambi RF Mesh Dongles first."""
+    discover = getattr(CasambiBt, "discover_dongles", None)
+    if discover is None:
+        return []
+    return discover()
+
+
+def _build_dongle_port_options(
+    ports: list[Any], current: str | None = None
+) -> list[selector.SelectOptionDict]:
+    """Format discovered USB serial ports for HA's SelectSelector dropdown."""
+    options: list[selector.SelectOptionDict] = []
+    seen: set[str] = set()
+    for info in ports:
+        dev = str(getattr(info, "device", "") or "").strip()
+        if not dev or dev in seen:
+            continue
+        seen.add(dev)
+        desc = str(getattr(info, "description", "") or dev)
+        is_dongle = getattr(info, "is_casambi_dongle", False)
+        prefix = "★ Casambi Dongle · " if is_dongle else ""
+        label = f"{prefix}{desc} ({dev})" if desc != dev else f"{prefix}{dev}"
+        options.append(selector.SelectOptionDict(value=dev, label=label))
+    if current and current not in seen:
+        options.insert(0, selector.SelectOptionDict(value=current, label=current))
+    return options
+
+
+def _build_dongle_config_schema(
+    ports: list[Any],
+    *,
+    current_port: str | None = None,
+    tx_enabled: bool = True,
+    unit_id: int = 0,
+) -> vol.Schema:
+    """Build schema for RF Mesh (nRF52840 USB Dongle) transport configuration."""
+    options = _build_dongle_port_options(ports, current=current_port)
+    default_port = current_port or (options[0]["value"] if options else "")
+    port_field = (
+        vol.Required(CONF_DONGLE_PORT, default=default_port)
+        if default_port
+        else vol.Required(CONF_DONGLE_PORT)
+    )
+    return vol.Schema(
+        {
+            port_field: selector.SelectSelector(
+                selector.SelectSelectorConfig(
+                    options=options,
+                    custom_value=True,
+                    mode=selector.SelectSelectorMode.DROPDOWN,
+                )
+            ),
+            vol.Required(CONF_DONGLE_TX_ENABLED, default=tx_enabled): cv.boolean,
+            vol.Optional(CONF_DONGLE_UNIT_ID, default=unit_id): vol.All(
+                vol.Coerce(int), vol.Range(min=0, max=250)
+            ),
+        }
+    )
+
+
 def _error_key(err: Exception) -> str:
     """Map a failed connection attempt to a form error."""
     if isinstance(err, AuthenticationError):
         return "invalid_auth" if credentials_rejected(err) else "cannot_connect"
     if isinstance(err, (CloudUnavailableError, NetworkOnlineUpdateNeededError)):
         return "cloud_unavailable"
-    if isinstance(err, NetworkNotFoundError):
+    if isinstance(err, (NetworkNotFoundError, BluetoothError, ProtocolError)):
         return "cannot_connect"
     _LOGGER.exception("Unexpected exception", exc_info=err)
     return "unknown"
 
 
-async def _validate_input(hass: HomeAssistant, data: dict[str, Any]) -> dict[str, Any]:
-    """Validate the user input allows us to connect.
-
-    Data has the keys from STEP_USER_DATA_SCHEMA with values provided by the user.
-    """
+async def _validate_cloud_input(
+    hass: HomeAssistant, data: dict[str, Any]
+) -> dict[str, Any]:
+    """Validate Casambi cloud credentials and cache network config without radio."""
     client = get_async_client(hass)
     casa = Casambi(client, get_cache_dir(hass))
+    if hasattr(casa, "clearSession"):
+        await casa.clearSession(data[CONF_ADDRESS])
+    else:
+        await casa.invalidateCache(data[CONF_ADDRESS])
+    try:
+        await casa.fetchNetwork(data[CONF_ADDRESS], data[CONF_PASSWORD])
+        return {
+            "title": casa.networkName,
+            "id": data[CONF_ADDRESS],
+            "unit_names": {unit.deviceId: unit.name for unit in casa.units},
+        }
+    finally:
+        await casa.disconnect()
+
+
+async def _validate_input(
+    hass: HomeAssistant,
+    data: dict[str, Any],
+    *,
+    clear_session: bool = True,
+    prefer_cache: bool = False,
+) -> dict[str, Any]:
+    """Validate connectivity via Bluetooth (BLE GATT) or RF Mesh (USB Dongle)."""
+    client = get_async_client(hass)
+    casa = Casambi(client, get_cache_dir(hass))
+    transport = data.get(CONF_TRANSPORT, TRANSPORT_BLUETOOTH)
+
+    if transport == TRANSPORT_DONGLE:
+        dongle_port = str(data.get(CONF_DONGLE_PORT, "") or "").strip()
+        if not dongle_port:
+            raise NetworkNotFoundError
+        password = str(data.get(CONF_PASSWORD, "") or "")
+        if clear_session and password:
+            if hasattr(casa, "clearSession"):
+                await casa.clearSession(data[CONF_ADDRESS])
+            else:
+                await casa.invalidateCache(data[CONF_ADDRESS])
+        raw_uid = data.get(CONF_DONGLE_UNIT_ID)
+        unit_id = (
+            int(raw_uid) if isinstance(raw_uid, int) and 1 <= raw_uid <= 250 else None
+        )
+        try:
+            await casa.connect(
+                data[CONF_ADDRESS],
+                password,
+                forceOffline=not password,
+                networkAddress=data[CONF_ADDRESS],
+                preferCache=prefer_cache or not password,
+                donglePort=dongle_port,
+                dongleUnitId=unit_id,
+                dongleTxEnabled=bool(data.get(CONF_DONGLE_TX_ENABLED, True)),
+            )
+            return {
+                "title": casa.networkName,
+                "id": data[CONF_ADDRESS],
+                "unit_names": {unit.deviceId: unit.name for unit in casa.units},
+            }
+        finally:
+            await casa.disconnect()
+
     bt_device = async_ble_device_from_address(
         hass, data.get(CONF_GATEWAY_ADDRESS, data[CONF_ADDRESS]), connectable=True
     )
@@ -97,13 +231,17 @@ async def _validate_input(hass: HomeAssistant, data: dict[str, Any]) -> dict[str
 
     # Clear only the cached session so credentials are freshly validated
     # without deleting working offline network keys if validation fails.
-    if hasattr(casa, "clearSession"):
-        await casa.clearSession(data[CONF_ADDRESS])
-    else:
-        await casa.invalidateCache(data[CONF_ADDRESS])
+    if clear_session:
+        if hasattr(casa, "clearSession"):
+            await casa.clearSession(data[CONF_ADDRESS])
+        else:
+            await casa.invalidateCache(data[CONF_ADDRESS])
     try:
         await casa.connect(
-            bt_device, data[CONF_PASSWORD], networkAddress=data[CONF_ADDRESS]
+            bt_device,
+            data[CONF_PASSWORD],
+            networkAddress=data[CONF_ADDRESS],
+            preferCache=prefer_cache,
         )
         return {
             "title": casa.networkName,
@@ -123,10 +261,11 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
     VERSION = 1
 
     def __init__(self) -> None:
-        """Keep network validation separate from gateway selection."""
+        """Keep config source (cloud/backup) separate from transport (BLE/RF)."""
         super().__init__()
         self._network_data: dict[str, Any] | None = None
         self._network_info: dict[str, Any] | None = None
+        self._from_backup: bool = False
 
     async def _async_create_casa_entry(
         self, title: str, id: str, data: dict[str, Any]
@@ -151,10 +290,7 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
     async def async_step_bluetooth_error(
         self, _user_input: dict[str, Any] | None = None
     ) -> FlowResult:
-        """Handle bluetooth errors.
-
-        The config flow can't proceed if there is a bluetooth error so this is the last step.
-        """
+        """Handle bluetooth errors when Bluetooth transport has no scanners."""
         return self.async_abort(reason="bluetooth_error")
 
     async def async_step_bluetooth(
@@ -182,35 +318,31 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
     async def async_step_user(
         self, user_input: dict[str, Any] | None = None
     ) -> FlowResult:
-        """Choose between the Casambi cloud and a backup file."""
+        """Level 1: Choose configuration source (new cloud setup or backup import)."""
         return self.async_show_menu(step_id="user", menu_options=["cloud", "backup"])
 
     async def async_step_cloud(
         self, user_input: dict[str, Any] | None = None
     ) -> FlowResult:
-        """Handle entry of network information and attempt to connect."""
-
+        """Fetch and verify network config from Casambi cloud (transport-agnostic)."""
         suggested_input = {}
         if self.discovery_info:
             suggested_input[CONF_ADDRESS] = self.discovery_info.address
 
-        if async_scanner_count(self.hass, connectable=True) < 1:
-            return self.async_show_form(step_id="bluetooth_error")
-
         if user_input:
             errors = {}
-
             user_input[CONF_ADDRESS] = format_mac(user_input[CONF_ADDRESS]).upper()
 
             if len(user_input[CONF_ADDRESS]) == 17:
                 try:
-                    info = await _validate_input(self.hass, user_input)
+                    info = await _validate_cloud_input(self.hass, user_input)
                 except Exception as err:  # pylint: disable=broad-except
                     errors["base"] = _error_key(err)
                 else:
                     self._network_data = dict(user_input)
                     self._network_info = info
-                    return await self.async_step_gateway()
+                    self._from_backup = False
+                    return await self.async_step_transport()
             else:
                 errors["base"] = "invalid_address"
 
@@ -232,10 +364,7 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
     async def async_step_backup(
         self, user_input: dict[str, Any] | None = None
     ) -> FlowResult:
-        """Set a network up from a backup file, without the cloud or Bluetooth.
-
-        The entry connects as soon as Home Assistant sees the network.
-        """
+        """Restore network keys/config from a backup file, then choose transport."""
         errors: dict[str, str] = {}
         if user_input is not None:
             try:
@@ -254,24 +383,143 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                 _LOGGER.warning("Invalid Casambi backup file: %s", err)
                 errors["base"] = "invalid_backup"
             else:
-                return await self._async_create_casa_entry(
-                    title, data[CONF_ADDRESS], data
-                )
+                self._network_data = dict(data)
+                self._network_info = {
+                    "title": title,
+                    "id": data[CONF_ADDRESS],
+                    "unit_names": {},
+                }
+                self._from_backup = True
+                return await self.async_step_transport()
 
         return self.async_show_form(
             step_id="backup", data_schema=BACKUP_SCHEMA, errors=errors
         )
 
+    async def async_step_transport(
+        self, user_input: dict[str, Any] | None = None
+    ) -> FlowResult:
+        """Level 2: Choose connection transport (Bluetooth BLE GATT vs RF Mesh Dongle)."""
+        return self.async_show_menu(
+            step_id="transport", menu_options=["gateway", "dongle_config"]
+        )
+
     async def async_step_reconfigure(
         self, user_input: dict[str, Any] | None = None
     ) -> FlowResult:
-        """Change the GATT node without replacing the network identity."""
-        return await self.async_step_gateway(user_input)
+        """Switch an existing network between Bluetooth (BLE GATT) and RF Mesh Dongle."""
+        return self.async_show_menu(
+            step_id="reconfigure", menu_options=["gateway", "dongle_config"]
+        )
+
+    async def async_step_dongle_config(
+        self, user_input: dict[str, Any] | None = None
+    ) -> FlowResult:
+        """Configure RF Mesh transport via nRF52840 USB Dongle (cloud/backup/reconfigure)."""
+        entry = None
+        if self.source == config_entries.SOURCE_RECONFIGURE:
+            entry = self._get_reconfigure_entry()
+            data = dict(entry.data)
+        else:
+            assert self._network_data is not None
+            assert self._network_info is not None
+            data = dict(self._network_data)
+
+        ports = await self.hass.async_add_executor_job(_discover_dongle_ports)
+        current_port = data.get(CONF_DONGLE_PORT)
+        current_tx = bool(data.get(CONF_DONGLE_TX_ENABLED, True))
+        current_uid = int(data.get(CONF_DONGLE_UNIT_ID, 0) or 0)
+        network_address = data[CONF_ADDRESS]
+        errors: dict[str, str] = {}
+
+        if user_input is not None:
+            dongle_port = str(user_input.get(CONF_DONGLE_PORT, "") or "").strip()
+            tx_enabled = bool(user_input.get(CONF_DONGLE_TX_ENABLED, True))
+            unit_id = int(user_input.get(CONF_DONGLE_UNIT_ID, 0) or 0)
+            if not dongle_port:
+                errors["base"] = "dongle_not_found"
+            else:
+                transport_fields: dict[str, Any] = {
+                    CONF_TRANSPORT: TRANSPORT_DONGLE,
+                    CONF_DONGLE_PORT: dongle_port,
+                    CONF_DONGLE_TX_ENABLED: tx_enabled,
+                }
+                if 1 <= unit_id <= 250:
+                    transport_fields[CONF_DONGLE_UNIT_ID] = unit_id
+                elif entry is not None:
+                    transport_fields[CONF_DONGLE_UNIT_ID] = None
+
+                # Offline backup restore allows creating the entry before plugging in
+                # the dongle. For cloud setup and reconfigure, verify live dongle link
+                # unless updating parameters on the exact same already-open port.
+                same_active_port = False
+                if entry is not None:
+                    api = self.hass.data.get(DOMAIN, {}).get(entry.entry_id)
+                    same_active_port = (
+                        api is not None
+                        and getattr(api, "is_dongle_transport", False)
+                        and getattr(api, "dongle_port", None) == dongle_port
+                    )
+
+                if not self._from_backup and not same_active_port:
+                    probe_data = {**data, **transport_fields}
+                    try:
+                        await _validate_input(
+                            self.hass,
+                            probe_data,
+                            clear_session=False,
+                            prefer_cache=True,
+                        )
+                    except Exception as err:  # pylint: disable=broad-except
+                        errors["base"] = _error_key(err)
+
+                if not errors:
+                    if entry is not None:
+                        return self.async_update_reload_and_abort(
+                            entry,
+                            data_updates=transport_fields,
+                            reload_even_if_entry_is_unchanged=False,
+                        )
+                    assert self._network_info is not None
+                    final_data = {**data, **transport_fields}
+                    if not (1 <= unit_id <= 250):
+                        final_data.pop(CONF_DONGLE_UNIT_ID, None)
+                    return await self._async_create_casa_entry(
+                        self._network_info["title"],
+                        network_address,
+                        final_data,
+                    )
+
+            schema = _build_dongle_config_schema(
+                ports,
+                current_port=dongle_port or current_port,
+                tx_enabled=tx_enabled,
+                unit_id=unit_id,
+            )
+            return self.async_show_form(
+                step_id="dongle_config",
+                data_schema=schema,
+                description_placeholders={"network_address": network_address},
+                errors=errors,
+            )
+
+        schema = _build_dongle_config_schema(
+            ports,
+            current_port=current_port,
+            tx_enabled=current_tx,
+            unit_id=current_uid,
+        )
+        return self.async_show_form(
+            step_id="dongle_config",
+            data_schema=schema,
+            description_placeholders={"network_address": network_address},
+            last_step=True,
+        )
 
     async def async_step_gateway(
         self, user_input: dict[str, Any] | None = None
     ) -> FlowResult:
-        """Show current GATT receivers and select a same-network node."""
+        """Configure Bluetooth (BLE GATT) transport and select a same-network node."""
         entry = None
         if self.source == config_entries.SOURCE_RECONFIGURE:
             entry = self._get_reconfigure_entry()
@@ -289,28 +537,59 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             data = self._network_data
             unit_names = self._network_info["unit_names"]
 
+        if (
+            entry is None
+            and not self._from_backup
+            and async_scanner_count(self.hass, connectable=True) < 1
+        ):
+            return self.async_show_form(step_id="bluetooth_error")
+
         network_address = data[CONF_ADDRESS]
         current = data.get(CONF_GATEWAY_ADDRESS, network_address)
         gateways = async_get_gateways(self.hass, network_address)
         reachable = {node.address for node in gateways}
-        errors = {}
+        errors: dict[str, str] = {}
         if user_input is not None:
             selected = user_input[CONF_GATEWAY_ADDRESS]
             if selected not in reachable and selected not in (network_address, current):
                 errors["base"] = "gateway_unavailable"
-            elif entry is not None:
-                return self.async_update_reload_and_abort(
-                    entry,
-                    data_updates={CONF_GATEWAY_ADDRESS: selected},
-                    reload_even_if_entry_is_unchanged=False,
-                )
             else:
-                assert self._network_info is not None
-                return await self._async_create_casa_entry(
-                    self._network_info["title"],
-                    network_address,
-                    {**data, CONF_GATEWAY_ADDRESS: selected},
-                )
+                if entry is None and not self._from_backup:
+                    probe_data = {
+                        **data,
+                        CONF_TRANSPORT: TRANSPORT_BLUETOOTH,
+                        CONF_GATEWAY_ADDRESS: selected,
+                    }
+                    try:
+                        await _validate_input(
+                            self.hass,
+                            probe_data,
+                            clear_session=False,
+                            prefer_cache=True,
+                        )
+                    except Exception as err:  # pylint: disable=broad-except
+                        errors["base"] = _error_key(err)
+
+                if not errors:
+                    if entry is not None:
+                        return self.async_update_reload_and_abort(
+                            entry,
+                            data_updates={
+                                CONF_TRANSPORT: TRANSPORT_BLUETOOTH,
+                                CONF_GATEWAY_ADDRESS: selected,
+                            },
+                            reload_even_if_entry_is_unchanged=False,
+                        )
+                    assert self._network_info is not None
+                    return await self._async_create_casa_entry(
+                        self._network_info["title"],
+                        network_address,
+                        {
+                            **data,
+                            CONF_TRANSPORT: TRANSPORT_BLUETOOTH,
+                            CONF_GATEWAY_ADDRESS: selected,
+                        },
+                    )
 
         options = []
         for node in gateways:

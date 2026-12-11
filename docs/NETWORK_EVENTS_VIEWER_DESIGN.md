@@ -65,9 +65,13 @@ is the HA receive time, not an invented device timestamp.
 
 Selecting an event opens structured fields first, followed by a JSON view of the
 same approved record. Type 7 details expose ButtonEvent/NotifyInput indices,
-opcode, origin and target, counters, flags, optional handle, age and packet
-sequence. Unknown meanings remain explicitly unknown. Missing values stay null,
-distinct from received zeroes. Only the interpreted input bytes are shown as hex.
+opcode, origin and target (`target_type_name`, `target_id`, `target_name`, and
+`target_units` for unit bitmaps), counters, flags, optional handle, age and packet
+sequence. With EVO handshake flag `0x03` (firmware `v46.1`/`v50.0` gateway mirror),
+live mesh control, scene and presence invocations also appear under `source="invocation"`
+with safe decoded summaries, while unknown or request-dependent payloads remain
+explicitly opaque. Missing values stay null, distinct from received zeroes. Only
+the interpreted input bytes are shown as hex.
 
 The `Unit #N` control opens its current HA device page. Selecting the event row
 also lists that device and its registered entities in the inspector. An enabled

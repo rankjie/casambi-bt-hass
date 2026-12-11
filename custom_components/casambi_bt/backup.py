@@ -17,7 +17,14 @@ from homeassistant.const import CONF_ADDRESS, CONF_PASSWORD
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.httpx_client import get_async_client
 
-from .const import CONF_GATEWAY_ADDRESS, CONF_IMPORT_GROUPS
+from .const import (
+    CONF_DONGLE_PORT,
+    CONF_DONGLE_TX_ENABLED,
+    CONF_DONGLE_UNIT_ID,
+    CONF_GATEWAY_ADDRESS,
+    CONF_IMPORT_GROUPS,
+    CONF_TRANSPORT,
+)
 
 if TYPE_CHECKING:
     from . import CasambiApi
@@ -29,6 +36,10 @@ ENTRY_KEYS: Final = (
     CONF_PASSWORD,
     CONF_IMPORT_GROUPS,
     CONF_GATEWAY_ADDRESS,
+    CONF_TRANSPORT,
+    CONF_DONGLE_PORT,
+    CONF_DONGLE_UNIT_ID,
+    CONF_DONGLE_TX_ENABLED,
 )
 
 

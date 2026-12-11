@@ -10,6 +10,8 @@ An enhanced fork of the [original Casambi Bluetooth integration](https://github.
 
 ## What's Enhanced
 
+- **Dual connection paths (Bluetooth GATT or nRF52840 USB RF Mesh Dongle)** - Choose between standard Bluetooth (BLE GATT, zero extra hardware) and direct 2.4 GHz Casambi Evolution RF Mesh via a flashed nRF52840 USB Dongle (passive RX + active TX control, zero BLE contention, full raw wireless-switch capture), and switch anytime via **Reconfigure** without losing devices or entities
+- **Full real-time mesh events (EVO)** - Streams live mesh invocations (lighting commands, scene switches, presence/absence, state updates, and switch inputs) over BLE GATT Type 7 (`flags=0x03`) or directly over the RF Mesh Dongle
 - **Classic protocol support** - Lighting fixtures on Classic (legacy) Casambi firmware networks: on/off, dimming, and live state sync from the Casambi app. More testers welcome!
 - **Switch event support** - Physical switch button press/hold/release events (wired + wireless)
 - **Automation blueprints** - Ready-to-use blueprints for button automations
@@ -47,31 +49,43 @@ back, so automations, dashboards and history keep working. The cached network in
 `config/.storage/casambi_bt/` is not deleted by these steps.
 
 ### Configuration
-1. Go to Settings → Devices & Services → Add Integration
-2. Search for "Casambi Bluetooth"
-3. Enter your network password from the Casambi app
-4. Choose the network address or an individual EVO node as the GATT connection target
+1. Go to Settings → Devices & Services → Add Integration → search for **"Casambi Bluetooth"**
+2. **Step 1 — Choose configuration source:**
+   - **New setup (Casambi cloud):** Enter your network MAC address & password from the Casambi app (verifies credentials and downloads the network configuration — no Bluetooth adapter needed at this step).
+   - **Import backup file:** Upload an exported offline backup `.json` to restore keys and configuration without contacting the cloud.
+3. **Step 2 — Choose connection method:**
+   - **Bluetooth (BLE GATT):** Zero extra hardware. Choose the network address or pin an individual EVO node as the GATT target.
+   - **RF Mesh (nRF52840 USB Dongle):** Direct Evolution RF Mesh RX + active control without Bluetooth contention. Pick your flashed USB dongle serial port (or enter `/dev/serial/by-id/...`), and choose active RF control (TX) or passive sniffer mode.
 
-### Connection node
+### Connection method & Reconfigure (Bluetooth ↔ RF Mesh Dongle)
 
-For an existing network, open Settings → Devices & Services → Casambi Bluetooth,
-then use the entry's menu → Reconfigure. The list shows node names and IDs,
-Bluetooth addresses, and the strongest RSSI reported by a GATT-capable receiver.
-Scanners without GATT connection capability are excluded. Readings are a snapshot when
-the form is opened; Home Assistant still chooses the Bluetooth receiver used
-for the connection.
+For any existing network, open Settings → Devices & Services → Casambi Bluetooth,
+then use the entry's menu → **Reconfigure**. You can switch freely between the two
+connection paths while keeping the exact same network identity, HA devices, entity IDs,
+automations, and event history:
 
-Selecting the network address retains Casambi's network-level connection behavior.
-Selecting an individual node pins the GATT target, including after reconnects.
-Saving reloads only that config entry; the network identity, entities, password
-and cache address are preserved. If a pinned node goes out of range, HA retries
-that node until it returns or you change the selection. An existing saved target
-without current reception remains selectable, with no RSSI shown.
+- **Bluetooth (BLE GATT node):** Lists connectable Bluetooth nodes with names, unit IDs,
+  MAC addresses, and strongest snapshot RSSI. Selecting the network address retains
+  Casambi's network-level connection behavior; selecting an individual node pins the
+  GATT target across reconnects.
+- **nRF52840 USB RF Mesh Dongle:** Connects directly to the Casambi Evolution 2.4 GHz
+  RF mesh over USB serial using a flashed nRF52840 dongle (e.g. Makerdiary / GeeekPi
+  nRF52840 MDK USB Dongle with UF2 drag-and-drop bootloader, firmware in
+  `casambi-bt/firmware/nrf52840_mdk_dongle/`).
+  - **Enable active RF control (TX):** Enabled by default so HA lights, groups, and scenes
+    control fixtures directly over RF mesh (`pkt_type 3`). Uncheck to run as a read-only
+    passive RF mesh listener.
+  - **Virtual mesh unit ID (`0 = Auto`):** Automatically selects an unused unit ID
+    (`250..1`) for outgoing RF mesh commands, or lets you pin a specific ID (`1..250`).
+  - **Automatic USB reconnect:** Unplugging/replugging the dongle automatically recovers
+    without touching Bluetooth scanners.
 
-The integration requires Home Assistant 2026.9 or newer and
-`casambi-bt-revamped==0.4.2`, which provides
-`Casambi.connect(..., networkAddress=...)`. Install the matching library and
-integration builds together.
+Saving reloads only that config entry. Existing Bluetooth setups require no changes and
+continue working identically.
+
+The integration requires Home Assistant 2026.9 or newer and a matching
+`casambi-bt-revamped` library build. Install the matching library and integration
+builds together.
 
 ### Offline start and backup files
 
@@ -117,6 +131,14 @@ Physical switches fire events for automations:
 - Hold/release-after-hold are emitted when the device/firmware sends them (no timer-based synthesis)
 - Support for short/long press actions
 
+> **Known limitation (wireless/battery switches):** On short clicks (~130–200 ms), wireless switches may occasionally miss `button_press` events over BLE GATT (even with EVO `flags=0x03` enabled). Evolution firmware stores non-unique `ButtonEvent` frames (`target_type=0x06`, `unique=0`) in a per-button slot where a quick `release` can overwrite an un-flushed `press` before GATT delivers it, and mains-powered nodes only mirror `NotifyInput` (`target_type=0x12`) for `release`/`hold` (not `press`).
+>
+> **How to mitigate:**
+> - **Trigger short-press automations on `button_release` instead of `button_press`** — `release` is backed by both `ButtonEvent` and `NotifyInput` and is far more reliable on wireless switches.
+> - **Pin the GATT connection to a nearby mains node** (Settings → Devices & Services → Casambi Bluetooth → Reconfigure → Bluetooth → choose a mains luminaire close to the switch) to reduce mesh hops and overwrite latency.
+> - **Switch to the nRF52840 USB RF Mesh Dongle path** (Reconfigure → nRF52840 USB RF Mesh Dongle) to receive raw on-air RF mesh packets directly without gateway slot overwrites.
+> - Wired switches send `NotifyInput` for both press and release and are not affected by this wireless press asymmetry.
+
 [**→ Detailed Switch Event Documentation**](docs/SWITCH_EVENTS.md)
 
 ### Network Events
@@ -124,11 +146,14 @@ Physical switches fire events for automations:
 With a library build providing `registerNetworkEventHandler`, the integration fires
 `casambi_bt_network_event` with `entry_id` and the library's event fields. Listen
 for it in Developer Tools → Events. `source="unit_state"` reports fixture-control
-changes; `source="invocation"` preserves received type 7 frames, with
-`source_stream="button_event"` or `"notify_input"` for switch observations.
-Raw protocol indices are retained and reports from the two sources are not merged
+changes; `source="invocation"` preserves received type 7 frames:
+
+- `source_stream="button_event"` and `"notify_input"` carry physical switch observations.
+- `source_stream="invocation"` carries live mesh invocations mirrored by the EVO gateway node (when the library sends firmware-verified handshake flag `0x03`), including unit/group/scene control commands (`FunctionSetLevel`, `FunctionSetTemperature`, `FunctionSetColor*`, `FunctionSceneSwitch`, `FunctionSetState`), presence/absence reports (`FunctionPresence`, `FunctionAbsence`), and response traces (`FunctionResponseTrace`). Decoded target metadata (`target_type_name`, `target_id`, `target_name`, `target_units`) is searchable and shown in the inspector, while generic/parameter/system payloads remain opaque. Set `CASAMBI_BT_EVO_ALL_INVOCATIONS=0` to revert to the standard filtered (`0x01`) mode.
+
+Raw protocol indices are retained and reports from the two switch sources are not merged
 into one physical click. Existing `casambi_bt_switch_event` automations keep their
-semantic API.
+semantic API and ignore non-switch invocations.
 
 The **Casambi** sidebar panel (`/casambi-events`, administrator accounts) shows
 these observations over HA's authenticated WebSocket connection. Switch rows
