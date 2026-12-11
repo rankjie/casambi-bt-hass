@@ -154,6 +154,18 @@ async def test_projection_preserves_button_identity_and_excludes_unparsed_buffer
     assert mirrored["target_units"] == [10, 12]
     assert "unparsed-synthetic" not in json.dumps(mirrored)
 
+    rf_mirrored = project_event(
+        {
+            **observation(),
+            "rf_rssi_dbm": -57,
+            "rf_channel_mhz": 2419,
+            "rf_src_unit": 30,
+        }
+    )
+    assert rf_mirrored["rf_rssi_dbm"] == -57
+    assert rf_mirrored["rf_channel_mhz"] == 2419
+    assert rf_mirrored["rf_src_unit"] == 30
+
 
 async def test_archive_search_export_range_and_restart_have_no_live_window_limit(
     tmp_path,

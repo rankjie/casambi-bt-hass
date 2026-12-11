@@ -1,6 +1,15 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import {ViewerModel, inputText, PAGE_SIZE} from "../../custom_components/casambi_bt/frontend/viewer-model.js";
+import {
+  ViewerModel,
+  collapseRetransmissions,
+  deviceDisplay,
+  eventSourceLabel,
+  eventTypeLabel,
+  inputText,
+  transportStatusParts,
+  PAGE_SIZE,
+} from "../../custom_components/casambi_bt/frontend/viewer-model.js";
 import {translations, stringsForLanguage} from "../../custom_components/casambi_bt/frontend/translations.js";
 
 const row = sequence => ({id:`store:${sequence}`,sequence,type:"input",name:"Switch",unit:30,button:1,button_index:1,input_action:"press"});
@@ -66,13 +75,99 @@ test("HA German language variants select German while other locales keep their l
   assert.equal(stringsForLanguage(undefined), translations.en);
 });
 
-test("German covers every viewer label including status, capture failures and export", () => {
+test("German and Chinese cover every viewer label including RF Mesh and opcodes", () => {
   assert.deepEqual(Object.keys(translations.de).sort(), Object.keys(translations.en).sort());
-  for (const [key, value] of Object.entries(translations.de)) {
-    assert.equal(typeof value, "string", key);
-    if (key !== "buttonEnd") assert.notEqual(value.trim(), "", key);
+  assert.deepEqual(Object.keys(translations.zh).sort(), Object.keys(translations.en).sort());
+  for (const lang of ["de", "zh"]) {
+    for (const [key, value] of Object.entries(translations[lang])) {
+      assert.equal(typeof value, "string", `${lang}.${key}`);
+      if (key !== "buttonEnd") assert.notEqual(value.trim(), "", `${lang}.${key}`);
+    }
   }
   assert.match(translations.de.paused, /Erfassung und Speicherung laufen weiter/);
   assert.match(translations.de.gap, /möglicherweise unvollständig/);
   assert.match(translations.de.exportFailed, /keine vollständige Archivdatei/);
+});
+
+test("collapseRetransmissions folds burst copies to earliest arrival while keeping distinct events", () => {
+  const base = {
+    source: "invocation",
+    source_stream: "invocation",
+    type: "invocation",
+    origin: 0x0a01,
+    opcode: 1,
+    opcode_name: "FunctionSetLevel",
+    target: 0x0101,
+    lifetime: 2,
+    interpreted_payload_hex: "ff",
+    value: "SetLevel 100.0 % (255) -> Unit #1",
+  };
+  // Newest-first order, matching ViewerModel.rows
+  const rows = [
+    { ...base, id: "s:5", sequence: 5, time: 10000, age: 0, origin: 0x0a02 }, // new click (different origin)
+    { id: "s:4", sequence: 4, time: 1300, source: "unit_state", type: "dimmer", unit: 1, value: "100 %" },
+    { ...base, id: "s:3", sequence: 3, time: 1200, age: 20 },
+    { ...base, id: "s:2", sequence: 2, time: 1100, age: 10 },
+    { ...base, id: "s:1", sequence: 1, time: 1000, age: 0 },
+  ];
+  assert.equal(collapseRetransmissions(rows, false).length, 5);
+
+  const folded = collapseRetransmissions(rows, true);
+  assert.equal(folded.length, 3);
+  assert.equal(folded[0].id, "s:5");
+  assert.equal(folded[0]._copyCount, 1);
+  assert.equal(folded[1].id, "s:4");
+  assert.equal(folded[2].id, "s:1"); // earliest arrival preserved!
+  assert.equal(folded[2]._copyCount, 3);
+  assert.deepEqual(folded[2]._collapsedIds, ["s:1", "s:2", "s:3"]);
+});
+
+test("full-mesh invocation labels, App/Gateway unit #0, RF RSSI, and Dongle status formatting", () => {
+  const inv = {
+    type: "invocation",
+    source: "invocation",
+    source_stream: "invocation",
+    unit: 0,
+    name: "Unit #0",
+    opcode_name: "FunctionSceneSwitch",
+    target_type_name: "group",
+    target_id: 2,
+    target_name: "Living Room",
+    rf_rssi_dbm: -58,
+  };
+  assert.equal(eventTypeLabel(inv, translations.zh), "切换场景");
+  assert.equal(eventTypeLabel(inv, translations.en), "Switch scene");
+  assert.equal(eventTypeLabel({ type: "invocation", opcode_name: "FunctionCustom99" }, translations.en), "Custom99");
+
+  const dev = deviceDisplay(inv, translations.zh);
+  assert.equal(dev.primary, "App / 网关");
+  assert.equal(dev.clickableUnit, null);
+  assert.equal(dev.targetHint, "群组 #2 (Living Room)");
+  assert.equal(eventSourceLabel(inv, translations.zh), "RF · -58 dBm");
+
+  const dongleStatus = transportStatusParts(
+    {
+      state: "connected",
+      transport: "dongle",
+      gateway_address: "/dev/ttyACM0",
+      connection: { protocol_mode: "mesh_dongle", gateway_unit: 250 },
+    },
+    translations.zh
+  );
+  assert.equal(dongleStatus.isDongle, true);
+  assert.equal(dongleStatus.transportLabel, "RF Mesh (Dongle): 已连接");
+  assert.equal(dongleStatus.endpointLabel, "虚拟节点: #250 (/dev/ttyACM0)");
+
+  const bleStatus = transportStatusParts(
+    {
+      state: "connected",
+      transport: "bluetooth",
+      gateway_address: "AA:BB:CC:DD:EE:FF",
+      connection: { protocol_mode: "evo", gateway_unit: 5 },
+    },
+    translations.zh
+  );
+  assert.equal(bleStatus.isDongle, false);
+  assert.equal(bleStatus.transportLabel, "蓝牙 (EVO): 已连接");
+  assert.equal(bleStatus.endpointLabel, "接入节点: #5");
 });

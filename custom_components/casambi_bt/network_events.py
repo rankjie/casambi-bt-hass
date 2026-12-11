@@ -72,6 +72,9 @@ EVENT_FIELDS = frozenset(
         "input_value16",
         "interpreted_payload_hex",
         "unparsed_payload_length",
+        "rf_rssi_dbm",
+        "rf_channel_mhz",
+        "rf_src_unit",
     }
 )
 DIAGNOSTIC_FIELDS = {
@@ -95,6 +98,17 @@ DIAGNOSTIC_FIELDS = {
     },
     "callback_error": {"arrival_sequence", "exception_type"},
     "connection": {"address", "gateway_unit", "device_protocol", "protocol_mode"},
+    "dongle_stats": {
+        "rx_ok",
+        "rx_crc_err",
+        "rx_dropped",
+        "tx_ok",
+        "tx_err",
+        "peer_count",
+    },
+}
+OPTIONAL_DIAGNOSTIC_FIELDS = {
+    "evo_receive": {"rf_rssi_dbm", "rf_channel_mhz"},
 }
 
 
@@ -125,6 +139,9 @@ def project_diagnostic(diagnostic: dict) -> dict:
         "stage": stage,
         **{key: diagnostic[key] for key in fields},
     }
+    for key in OPTIONAL_DIAGNOSTIC_FIELDS.get(stage, ()):
+        if key in diagnostic and diagnostic[key] is not None:
+            projected[key] = diagnostic[key]
     return json.loads(json.dumps(projected, allow_nan=False))
 
 
@@ -267,19 +284,25 @@ class NetworkEventsManager:
         )
         self._wake()
 
-    def start_session(self, entry_id: str, target: str) -> None:
-        """Give each GATT connection attempt an identity independent of event IDs."""
+    def start_session(
+        self, entry_id: str, target: str, *, transport: str | None = None
+    ) -> None:
+        """Give each GATT or RF Dongle connection attempt an identity independent of event IDs."""
         network = self.networks[entry_id]
         if network["connection_id"] is not None:
             self._submit(entry_id, "session_end", {})
         network.update(
             connection_id=uuid4().hex,
             gateway_address=target,
+            transport=transport,
             connection=None,
             state="connecting",
             receive={},
         )
-        self._submit(entry_id, "session_start", {"gateway_address": target})
+        session_meta: dict[str, Any] = {"gateway_address": target}
+        if transport is not None:
+            session_meta["transport"] = transport
+        self._submit(entry_id, "session_start", session_meta)
         self._wake()
 
     def set_state(self, entry_id: str, state: str) -> None:
@@ -311,6 +334,17 @@ class NetworkEventsManager:
                 projected["packet_type"] == 7
             )
             receive["last_sequence"] = projected["packet_sequence"]
+            if "rf_rssi_dbm" in projected:
+                receive["last_rssi_dbm"] = projected["rf_rssi_dbm"]
+            if "rf_channel_mhz" in projected:
+                receive["last_channel_mhz"] = projected["rf_channel_mhz"]
+        elif stage == "dongle_stats":
+            receive["dongle_rx_ok"] = projected["rx_ok"]
+            receive["dongle_rx_crc_err"] = projected["rx_crc_err"]
+            receive["dongle_rx_dropped"] = projected["rx_dropped"]
+            receive["dongle_tx_ok"] = projected["tx_ok"]
+            receive["dongle_tx_err"] = projected["tx_err"]
+            receive["dongle_peers"] = projected["peer_count"]
         elif stage == "switch_decode":
             for output, source in (
                 ("legacy_emitted", "legacy_emitted"),

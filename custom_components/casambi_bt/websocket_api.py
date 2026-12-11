@@ -39,6 +39,7 @@ FILTER_SCHEMA = vol.All(
             vol.Optional("query"): vol.All(str, vol.Length(max=512)),
             vol.Optional("unit"): NONNEGATIVE,
             vol.Optional("event_type"): str,
+            vol.Optional("opcode_name"): str,
             vol.Optional("source"): str,
             vol.Optional("source_stream"): str,
             vol.Optional("start_ms"): NONNEGATIVE,

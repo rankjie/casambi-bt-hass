@@ -792,7 +792,9 @@ class CasambiApi:
             if self.is_dongle_transport:
                 assert self.dongle_port is not None
                 self._events_manager.start_session(
-                    self.conf_entry.entry_id, self.dongle_port
+                    self.conf_entry.entry_id,
+                    self.dongle_port,
+                    transport=self.transport,
                 )
                 await self.casa.connect(
                     self.address,
@@ -814,7 +816,9 @@ class CasambiApi:
                     raise NetworkNotFoundError  # noqa: TRY301
 
                 self._events_manager.start_session(
-                    self.conf_entry.entry_id, self.gateway_address
+                    self.conf_entry.entry_id,
+                    self.gateway_address,
+                    transport=self.transport,
                 )
                 await self.casa.connect(
                     device,
@@ -896,6 +900,31 @@ class CasambiApi:
         # Otherwise we get an immediate callback and attempt two connections at once.
         if not self.is_dongle_transport and not self._cancel_bluetooth_callback:
             self._register_bluetooth_callback()
+        if self.is_dongle_transport:
+            await self._async_emit_dongle_stats()
+
+    async def _async_emit_dongle_stats(self) -> None:
+        """Query and publish live RF counters from the nRF52840 dongle."""
+        client = getattr(self.casa, "_casaClient", None)
+        get_stats = getattr(client, "getStats", None)
+        if not callable(get_stats) or not self.casa.connected:
+            return
+        try:
+            stats = await get_stats()
+        except Exception:  # pylint: disable=broad-except
+            _LOGGER.debug("Skipping dongle stats poll.", exc_info=True)
+            return
+        self._receive_diagnostic_handler(
+            {
+                "stage": "dongle_stats",
+                "rx_ok": stats.rx_ok,
+                "rx_crc_err": stats.rx_crc_err,
+                "rx_dropped": stats.rx_dropped,
+                "tx_ok": stats.tx_ok,
+                "tx_err": stats.tx_err,
+                "peer_count": len(getattr(client, "peerRssi", {}) or {}),
+            }
+        )
 
     def _register_casambi_callbacks(self) -> None:
         """Register Casambi callbacks without accumulating duplicates on reconnect."""
@@ -1350,6 +1379,9 @@ class CasambiApi:
             self._connected_event.clear()
             self._schedule_reconnect("health watchdog")
             self._notify_connection_listeners()
+            return
+        if self.is_dongle_transport and self.casa.connected:
+            await self._async_emit_dongle_stats()
 
     def register_unit_updates(self, unit: Unit, c: Callable[[Unit], None]) -> None:
         """Register a callback for unit updates.

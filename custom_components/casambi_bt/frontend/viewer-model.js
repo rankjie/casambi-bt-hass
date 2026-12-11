@@ -48,6 +48,125 @@ export class ViewerModel {
   }
 }
 
+function invocationCopyKey(row) {
+  if (row?.source !== "invocation") return null;
+  if (row.origin == null || row.opcode == null || row.target == null) return null;
+  const payloadKey = row.interpreted_payload_hex ?? row.value ?? "";
+  return `${row.source_stream || ""}|${row.origin}|${row.opcode}|${row.target}|${payloadKey}`;
+}
+
+// Collapse repeated mesh relays of the same (origin, opcode, target, payload)
+// within their flood lifetime window while keeping the earliest arrival's timing.
+export function collapseRetransmissions(rows, enabled) {
+  if (!enabled || !rows.length) return rows;
+  const result = [];
+  const active = new Map();
+  // Walk chronologically (oldest -> newest) so the earliest arrival is canonical,
+  // then reverse back to newest-first for table display.
+  for (let i = rows.length - 1; i >= 0; i--) {
+    const row = rows[i];
+    const key = invocationCopyKey(row);
+    if (!key) {
+      result.push(row);
+      continue;
+    }
+    const windowMs = Math.max(4000, ((Number(row.lifetime) || 2) + 2) * 1000);
+    const prev = active.get(key);
+    if (prev && Math.abs((row.time || 0) - prev._lastTime) <= windowMs) {
+      prev._copyCount += 1;
+      prev._lastTime = row.time || prev._lastTime;
+      prev._collapsedIds.push(row.id);
+    } else {
+      const entry = {
+        ...row,
+        _copyCount: 1,
+        _lastTime: row.time || 0,
+        _collapsedIds: [row.id],
+      };
+      active.set(key, entry);
+      result.push(entry);
+    }
+  }
+  result.reverse();
+  return result;
+}
+
+export function eventTypeLabel(event, strings) {
+  if (event?.type === "invocation" && event.opcode_name) {
+    return strings[event.opcode_name] || event.opcode_name.replace(/^Function/, "");
+  }
+  return strings[event?.type] || event?.type || "";
+}
+
+export function targetSummary(event, strings) {
+  const kind = event?.target_type_name;
+  if (!kind) return "";
+  if (kind === "all_units") return strings.allUnits;
+  if (kind === "group" && event.target_id != null) {
+    return `${strings.group} #${event.target_id}${event.target_name ? ` (${event.target_name})` : ""}`;
+  }
+  if (kind === "scene" && event.target_id != null) {
+    return `${strings.scene} #${event.target_id}${event.target_name ? ` (${event.target_name})` : ""}`;
+  }
+  if ((kind === "unit" || kind === "sensor") && event.target_id != null) {
+    return event.target_name
+      ? `${event.target_name} (#${event.target_id})`
+      : `${strings.unit} #${event.target_id}`;
+  }
+  if (kind === "unit_bitmap" && Array.isArray(event.target_units) && event.target_units.length) {
+    return `${strings.unit} [${event.target_units.join(", ")}]`;
+  }
+  return "";
+}
+
+export function deviceDisplay(event, strings) {
+  const targetHint = event?.source_stream === "invocation" ? targetSummary(event, strings) : "";
+  if (event?.unit === 0) {
+    return {
+      primary: strings.appOrGateway,
+      clickableUnit: null,
+      targetHint,
+    };
+  }
+  return {
+    primary: event?.name || "",
+    clickableUnit: event?.unit ?? null,
+    targetHint,
+  };
+}
+
+export function eventSourceLabel(event, strings) {
+  if (event?.source_stream === "button_event") return "ButtonEvent";
+  if (event?.source_stream === "notify_input") return "NotifyInput";
+  if (event?.source === "unit_state") return strings.stateSource;
+  if (event?.rf_rssi_dbm != null) return `RF · ${event.rf_rssi_dbm} dBm`;
+  return "Type 7";
+}
+
+export function transportStatusParts(status, strings) {
+  const mode = status?.connection?.protocol_mode;
+  const isDongle = mode === "mesh_dongle" || status?.transport === "dongle";
+  const stateText = strings[status?.state] || status?.state || "";
+  const modeSuffix = !isDongle && mode ? ` (${String(mode).toUpperCase()})` : "";
+  const transportLabel = isDongle
+    ? `${strings.rfMesh}: ${stateText}`
+    : `${strings.bluetooth}${modeSuffix}: ${stateText}`;
+  const unit = status?.state === "connected" ? status?.connection?.gateway_unit : null;
+  let endpointLabel = "";
+  if (isDongle) {
+    if (unit != null && status?.gateway_address) {
+      endpointLabel = `${strings.virtualNode}: #${unit} (${status.gateway_address})`;
+    } else if (unit != null) {
+      endpointLabel = `${strings.virtualNode}: #${unit}`;
+    } else if (status?.gateway_address) {
+      endpointLabel = `${strings.virtualNode}: ${status.gateway_address}`;
+    }
+  } else if (unit != null || status?.gateway_address) {
+    endpointLabel = `${strings.gateway}: ${unit != null ? `#${unit}` : status.gateway_address}`;
+  }
+  return { isDongle, transportLabel, endpointLabel };
+}
+
 export function inputText(event, strings) {
   if (event.type !== "input") return event.value;
   const index = event.button_index ?? event.button_event_index ?? event.input_index;

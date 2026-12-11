@@ -240,8 +240,18 @@ class EventStore:
     @staticmethod
     def _where(entry_id, filters, upper):
         conditions, values = ["entry_id=?", "sequence<=?"], [entry_id, upper]
+        if "unit" in filters and filters["unit"] != "":
+            unit_val = filters["unit"]
+            conditions.append(
+                "(unit=? OR (json_extract(data,'$.target_type') IN (1,16) "
+                "AND json_extract(data,'$.target_id')=?) "
+                "OR EXISTS (SELECT 1 FROM json_each("
+                "CASE WHEN json_type(data,'$.target_units')='array' "
+                "THEN json_extract(data,'$.target_units') ELSE '[]' END"
+                ") WHERE value=?))"
+            )
+            values.extend((unit_val, unit_val, unit_val))
         for key, column in (
-            ("unit", "unit"),
             ("event_type", "type"),
             ("source", "source"),
             ("source_stream", "source_stream"),
@@ -249,6 +259,9 @@ class EventStore:
             if key in filters and filters[key] != "":
                 conditions.append(f"{column}=?")
                 values.append(filters[key])
+        if opcode_name := filters.get("opcode_name", ""):
+            conditions.append("json_extract(data,'$.opcode_name')=?")
+            values.append(opcode_name)
         for key, operator in (("start_ms", ">="), ("end_ms", "<=")):
             if key in filters:
                 conditions.append(f"time{operator}?")
@@ -341,7 +354,7 @@ class EventStore:
             units = [
                 dict(row)
                 for row in db.execute(
-                    "SELECT unit,name FROM events WHERE sequence IN (SELECT max(sequence) FROM events WHERE entry_id=? AND unit IS NOT NULL GROUP BY unit) ORDER BY name",
+                    "SELECT unit,name FROM events WHERE sequence IN (SELECT max(sequence) FROM events WHERE entry_id=? AND unit IS NOT NULL AND unit > 0 GROUP BY unit) ORDER BY name",
                     (entry_id,),
                 )
             ]
@@ -352,7 +365,16 @@ class EventStore:
                     (entry_id,),
                 )
             ]
-        return {"units": units, "types": types}
+            opcodes = [
+                row[0]
+                for row in db.execute(
+                    "SELECT DISTINCT json_extract(data,'$.opcode_name') "
+                    "FROM events WHERE entry_id=? "
+                    "AND json_extract(data,'$.opcode_name') IS NOT NULL ORDER BY 1",
+                    (entry_id,),
+                )
+            ]
+        return {"units": units, "types": types, "opcodes": opcodes}
 
     async def gaps(self, entry_id: str) -> list[dict]:
         """Report explicit capture gaps, including interrupted process intervals."""
