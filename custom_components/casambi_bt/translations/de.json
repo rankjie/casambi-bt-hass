@@ -16,7 +16,10 @@
             "gateway_unavailable": "Der ausgewählte Knoten ist nicht mehr erreichbar. Wähle einen anderen Knoten oder die Netzwerkadresse.",
             "dongle_not_found": "Bitte wähle oder gib einen gültigen USB-Seriell-Port für den nRF52840-Dongle an.",
             "invalid_backup": "Diese Datei ist keine Casambi-Bluetooth-Sicherung.",
-            "cloud_unavailable": "Die Casambi-Cloud ist nicht erreichbar und das Netzwerk ist nicht zwischengespeichert."
+            "cloud_unavailable": "Die Casambi-Cloud ist nicht erreichbar und das Netzwerk ist nicht zwischengespeichert.",
+            "duplicate_gateway": "Wähle für jede Verbindung einen anderen Knoten oder „Automatisch“.",
+            "receiver_unavailable": "Der gewählte Bluetooth-Empfänger erreicht diesen Knoten derzeit nicht. Wähle einen anderen Empfänger oder „Automatisch“.",
+            "invalid_listener": "Füge jeden Empfangsknoten mit seinem Empfänger einzeln hinzu."
         },
         "step": {
             "user": {
@@ -73,10 +76,13 @@
                 "title": "Bitte bestätige dein Netzwerk Passwort."
             },
             "gateway": {
-                "title": "Verbindungsknoten",
-                "description": "Wähle einen GATT-Knoten. {network_address} verwendet die Netzwerkadresse; einzelne Knoten bleiben auch nach erneuter Verbindung ausgewählt. Die Signalwerte sind eine Momentaufnahme verbindungsfähiger Bluetooth-Empfänger.",
+                "title": "Bluetooth-Verbindungen",
+                "description": "Nur der Hauptknoten steuert {network_address}. Zusätzliche EVO-Knoten erfassen drahtlose Tastendrücke. Die automatische Auswahl bevorzugt starke Signale in verschiedenen Bereichen.",
                 "data": {
-                    "gateway_address": "Verbindungsknoten"
+                    "gateway_address": "Hauptknoten",
+                    "bluetooth_source": "Bluetooth-Empfänger des Hauptknotens",
+                    "gateway_failover": "Bei Ausfall des Hauptknotens automatisch wechseln",
+                    "auxiliary_gateways": "Zusätzliche Empfangsknoten"
                 }
             }
         }
@@ -92,6 +98,23 @@
                     "normal": "Normal",
                     "was_overheated": "Zuvor überhitzt",
                     "overheated": "Überhitzt"
+                }
+            }
+        }
+    },
+    "selector": {
+        "bluetooth_choice": {
+            "options": {
+                "auto": "Automatisch"
+            }
+        },
+        "auxiliary_gateway": {
+            "fields": {
+                "gateway_address": {
+                    "name": "Knoten"
+                },
+                "bluetooth_source": {
+                    "name": "Bluetooth-Empfänger"
                 }
             }
         }

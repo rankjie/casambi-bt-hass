@@ -13,6 +13,7 @@ from pathlib import Path
 import time
 from typing import Final, TypeVar
 
+from bleak.backends.device import BLEDevice
 from bleak.exc import BleakError
 from CasambiBt import Casambi, Group, Scene, Unit, UnitControlType
 from CasambiBt.errors import (
@@ -42,10 +43,14 @@ from homeassistant.loader import async_get_integration
 
 from . import frontend, http, websocket_api
 from .const import (
+    AUTO,
+    CONF_AUXILIARY_GATEWAYS,
+    CONF_BLUETOOTH_SOURCE,
     CONF_DONGLE_PORT,
     CONF_DONGLE_TX_ENABLED,
     CONF_DONGLE_UNIT_ID,
     CONF_GATEWAY_ADDRESS,
+    CONF_GATEWAY_FAILOVER,
     CONF_TRANSPORT,
     DOMAIN,
     NETWORK_REFRESH_INTERVAL,
@@ -53,6 +58,15 @@ from .const import (
     TRANSPORT_BLUETOOTH,
     TRANSPORT_DONGLE,
 )
+from .gateway import (
+    CASAMBI_MANUFACTURER_ID,
+    async_connect_with_failover,
+    async_device_on_source,
+    async_receiver_capacity,
+    client_for_source,
+    gateway_unit_id,
+)
+from .listeners import AuxiliaryListeners
 from .network_events import DATA_NETWORK_EVENTS, NetworkEventsManager
 
 _LOGGER: Final = logging.getLogger(__name__)
@@ -170,6 +184,11 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
                 "message_type": event.get("message_type"),
                 "flags": invocation_flags,
                 "event_id": event_id,
+                **(
+                    {"listener_unit": event["listener_unit"]}
+                    if "listener_unit" in event
+                    else {}
+                ),
                 "opcode": opcode,
                 "target_type": target_type,
                 "origin": origin,
@@ -194,8 +213,10 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
                 "decrypted_data": decrypted_data_str,
                 "message_position": event.get("message_position"),
                 "payload_hex": payload_hex_str,
-                "extra_data": extra_data.hex() if isinstance(extra_data, bytes) else extra_data,
-            }
+                "extra_data": extra_data.hex()
+                if isinstance(extra_data, bytes)
+                else extra_data,
+            },
         )
 
     # Register switch event handler that fires Home Assistant events
@@ -625,6 +646,9 @@ class CasambiApi:
         self.conf_entry = conf_entry
         self.address = address
         self.gateway_address = conf_entry.data.get(CONF_GATEWAY_ADDRESS, address)
+        self.gateway_failover = conf_entry.data.get(CONF_GATEWAY_FAILOVER, False)
+        self.bluetooth_source = conf_entry.data.get(CONF_BLUETOOTH_SOURCE, AUTO)
+        self.listeners: AuxiliaryListeners | None = None
         self.transport: str = conf_entry.data.get(CONF_TRANSPORT, TRANSPORT_BLUETOOTH)
         self.dongle_port: str | None = conf_entry.data.get(CONF_DONGLE_PORT)
         raw_unit_id = conf_entry.data.get(CONF_DONGLE_UNIT_ID)
@@ -642,12 +666,16 @@ class CasambiApi:
         self.offline = not password
         self._refreshing = False
         self._events_manager: NetworkEventsManager = hass.data[DATA_NETWORK_EVENTS]
-        self.casa: Casambi = Casambi(get_async_client(hass), get_cache_dir(hass))
+        self.casa: Casambi = Casambi(
+            get_async_client(hass),
+            get_cache_dir(hass),
+            reconnectOnSend=not (self.gateway_failover and not self.is_dongle_transport),
+        )
 
         self._callback_map: dict[int, list[Callable[[Unit], None]]] = {}
         self.unit_diagnostic_values: dict[tuple[int, str, int], int] = {}
         self._switch_event_callbacks: list[Callable[[dict], None]] = []
-        self._connection_listeners: list[Callable[[], None]] = []
+        self._connection_listeners: list[tuple[Callable[[], None], bool]] = []
         self._cancel_bluetooth_callback: Callable[[], None] | None = None
         self._reconnect_lock = asyncio.Lock()
         self._reconnect_task: asyncio.Task[None] | None = None
@@ -664,19 +692,22 @@ class CasambiApi:
         self._grace_timer: asyncio.TimerHandle | None = None
 
     def register_connection_listener(
-        self, listener: Callable[[], None]
+        self, listener: Callable[[], None], *, include_auxiliary: bool = False
     ) -> Callable[[], None]:
-        """Register a callback notified whenever BLE connectivity state changes."""
-        self._connection_listeners.append(listener)
+        """Only network diagnostics need updates when an auxiliary link changes."""
+        subscription = (listener, include_auxiliary)
+        self._connection_listeners.append(subscription)
 
         def _remove() -> None:
             with contextlib.suppress(ValueError):
-                self._connection_listeners.remove(listener)
+                self._connection_listeners.remove(subscription)
 
         return _remove
 
-    def _notify_connection_listeners(self) -> None:
-        for listener in tuple(self._connection_listeners):
+    def _notify_connection_listeners(self, *, auxiliary: bool = False) -> None:
+        for listener, include_auxiliary in tuple(self._connection_listeners):
+            if auxiliary and not include_auxiliary:
+                continue
             try:
                 listener()
             except Exception:
@@ -726,10 +757,15 @@ class CasambiApi:
         return self.conf_entry.title
 
     def _register_bluetooth_callback(self) -> None:
+        matcher = (
+            {"manufacturer_id": CASAMBI_MANUFACTURER_ID, "connectable": True}
+            if self.gateway_failover
+            else {"address": self.gateway_address, "connectable": True}
+        )
         self._cancel_bluetooth_callback = bluetooth.async_register_callback(
             self.hass,
             self._bluetooth_callback,
-            {"address": self.gateway_address, "connectable": True},
+            matcher,
             bluetooth.BluetoothScanningMode.ACTIVE,
         )
 
@@ -785,17 +821,31 @@ class CasambiApi:
         """Return True when this entry uses a direct nRF52840 RF Mesh USB Dongle."""
         return self.transport == TRANSPORT_DONGLE and bool(self.dongle_port)
 
+    @callback
+    def _gateway_device(self) -> BLEDevice | None:
+        """Resolve the primary device through its configured receiver on every attempt."""
+        if self.bluetooth_source != AUTO:
+            return async_device_on_source(
+                self.hass, self.gateway_address, self.bluetooth_source
+            )
+        return bluetooth.async_ble_device_from_address(
+            self.hass, self.gateway_address, connectable=True
+        )
+
     async def connect(self) -> None:
         """Connect to the Casambi network via Bluetooth GATT or nRF52840 Mesh Dongle."""
+
+        def start_session(target: str) -> None:
+            self._events_manager.start_session(
+                self.conf_entry.entry_id, target, transport=self.transport
+            )
+
         try:
             self._register_casambi_callbacks()
             if self.is_dongle_transport:
                 assert self.dongle_port is not None
-                self._events_manager.start_session(
-                    self.conf_entry.entry_id,
-                    self.dongle_port,
-                    transport=self.transport,
-                )
+                target = self.dongle_port
+                start_session(target)
                 await self.casa.connect(
                     self.address,
                     self.password,
@@ -808,21 +858,27 @@ class CasambiApi:
                     dongleUnitId=self.dongle_unit_id,
                     dongleTxEnabled=self.dongle_tx_enabled,
                 )
-            else:
-                device = bluetooth.async_ble_device_from_address(
-                    self.hass, self.gateway_address, connectable=True
+            elif self.gateway_failover and not self.is_classic_network:
+                target = await async_connect_with_failover(
+                    self.hass,
+                    self.casa,
+                    self.conf_entry.data,
+                    prefer_cache=True,
+                    on_attempt=start_session,
                 )
+            else:
+                device = self._gateway_device()
                 if not device:
                     raise NetworkNotFoundError  # noqa: TRY301
 
-                self._events_manager.start_session(
-                    self.conf_entry.entry_id,
-                    self.gateway_address,
-                    transport=self.transport,
-                )
+                target = self.gateway_address
+                start_session(target)
                 await self.casa.connect(
                     device,
                     self.password,
+                    bleakClientClass=client_for_source(
+                        self.gateway_address, self.bluetooth_source
+                    ),
                     forceOffline=self.offline,
                     networkAddress=self.address,
                     # Start from the cached configuration; async_refresh_network
@@ -840,7 +896,7 @@ class CasambiApi:
                 "[CASAMBI_HA_NETWORK] address=%s transport=%s endpoint=%s protocolVersion=%s is_classic=%s",
                 self.address,
                 self.transport,
-                self.dongle_port if self.is_dongle_transport else self.gateway_address,
+                target,
                 self.protocol_version,
                 self.is_classic_network,
             )
@@ -855,7 +911,12 @@ class CasambiApi:
             raise ConfigEntryNotReady(msg) from err
         except NetworkNotFoundError as err:
             self._connected_event.clear()
+            self._gateway_was_missing = True
             self._events_manager.set_state(self.conf_entry.entry_id, "disconnected")
+            if self.gateway_failover and not self.is_dongle_transport:
+                raise ConfigEntryNotReady(
+                    f"No available Bluetooth gateway for network {self.address}"
+                ) from err
             raise ConfigEntryNotReady(
                 f"Gateway {self.gateway_address} for network {self.address} wasn't found"
             ) from err
@@ -902,6 +963,19 @@ class CasambiApi:
             self._register_bluetooth_callback()
         if self.is_dongle_transport:
             await self._async_emit_dongle_stats()
+        elif (
+            self.conf_entry.data.get(CONF_AUXILIARY_GATEWAYS)
+            and not self.is_classic_network
+            and not self._stopping
+        ):
+            self.listeners = AuxiliaryListeners(
+                self.hass,
+                self.conf_entry,
+                self.casa,
+                lambda: self._notify_connection_listeners(auxiliary=True),
+                RECONNECT_BACKOFF_SECONDS,
+            )
+            self.listeners.start()
 
     async def _async_emit_dongle_stats(self) -> None:
         """Query and publish live RF counters from the nRF52840 dongle."""
@@ -1053,6 +1127,8 @@ class CasambiApi:
         await self._cancel_reconnect_task()
 
         async with self._reconnect_lock:
+            if self.listeners is not None:
+                await self.listeners.stop()
             if self._cancel_bluetooth_callback is not None:
                 self._cancel_bluetooth_callback()
                 self._cancel_bluetooth_callback = None
@@ -1100,6 +1176,8 @@ class CasambiApi:
     @callback
     def _casa_disconnect(self) -> None:
         self._connected_event.clear()
+        if self.listeners is not None:
+            self.listeners.cancel()
         self._events_manager.set_state(self.conf_entry.entry_id, "disconnected")
         if not self._stopping and not getattr(self.hass, "is_stopping", False):
             self._schedule_reconnect("disconnect callback")
@@ -1163,10 +1241,8 @@ class CasambiApi:
                 ):
                     return
 
-                if not self.is_dongle_transport:
-                    device = bluetooth.async_ble_device_from_address(
-                        self.hass, self.gateway_address, connectable=True
-                    )
+                if not self.is_dongle_transport and not self.gateway_failover:
+                    device = self._gateway_device()
                     if device is None:
                         self._gateway_was_missing = True
                         failures += 1
@@ -1226,6 +1302,8 @@ class CasambiApi:
         self._reconnect_attempt_done = attempt_done
 
         try:
+            if self.listeners is not None:
+                await self.listeners.stop()
             try:
                 if isinstance(self.casa, Casambi):
                     # Preserve loaded network metadata/units across reconnects.
@@ -1297,6 +1375,11 @@ class CasambiApi:
                 self._start_post_reconnect_grace()
                 self._connected_event.set()
                 self._events_manager.set_state(self.conf_entry.entry_id, "connected")
+                # The library can reconnect inside send(), bypassing connect().
+                if self.listeners is not None:
+                    await self.listeners.stop()
+                    if not self._stopping and self.casa.connected:
+                        self.listeners.start()
                 self._notify_connection_listeners()
             return result
         except (
@@ -1494,6 +1577,25 @@ class CasambiApi:
         if self._stopping or self._auth_failed:
             return
         if not self.casa.connected and service_info.connectable:
+            if self.gateway_failover:
+                if self.bluetooth_source not in (AUTO, service_info.source):
+                    return
+                if service_info.address.upper() != self.gateway_address.upper():
+                    payload = service_info.manufacturer_data.get(
+                        CASAMBI_MANUFACTURER_ID
+                    )
+                    network = bytes.fromhex(self.address.replace(":", ""))
+                    if not payload or gateway_unit_id(payload, network) is None:
+                        return
+                if self._gateway_was_missing:
+                    # Busy receivers still advertise. Keep the retry timer in
+                    # effect until this advertisement offers a usable path.
+                    available, allocated = async_receiver_capacity(self.hass)
+                    if (
+                        service_info.source not in available
+                        or service_info.address.upper() in allocated
+                    ):
+                        return
             if self._gateway_was_missing:
                 self._gateway_was_missing = False
                 self._reconnect_wakeup.set()

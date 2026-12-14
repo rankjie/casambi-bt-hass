@@ -18,10 +18,14 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers.httpx_client import get_async_client
 
 from .const import (
+    AUTO,
+    CONF_AUXILIARY_GATEWAYS,
+    CONF_BLUETOOTH_SOURCE,
     CONF_DONGLE_PORT,
     CONF_DONGLE_TX_ENABLED,
     CONF_DONGLE_UNIT_ID,
     CONF_GATEWAY_ADDRESS,
+    CONF_GATEWAY_FAILOVER,
     CONF_IMPORT_GROUPS,
     CONF_TRANSPORT,
 )
@@ -36,6 +40,9 @@ ENTRY_KEYS: Final = (
     CONF_PASSWORD,
     CONF_IMPORT_GROUPS,
     CONF_GATEWAY_ADDRESS,
+    CONF_GATEWAY_FAILOVER,
+    CONF_BLUETOOTH_SOURCE,
+    CONF_AUXILIARY_GATEWAYS,
     CONF_TRANSPORT,
     CONF_DONGLE_PORT,
     CONF_DONGLE_UNIT_ID,
@@ -85,6 +92,19 @@ async def async_restore_backup(
         data.get(CONF_PASSWORD), str
     ):
         raise InvalidBackupError("The backup lacks the network address")
+    listeners = data.get(CONF_AUXILIARY_GATEWAYS, [])
+    if (
+        not isinstance(data.get(CONF_GATEWAY_FAILOVER, False), bool)
+        or not isinstance(data.get(CONF_BLUETOOTH_SOURCE, AUTO), str)
+        or not isinstance(listeners, list)
+        or any(
+            not isinstance(row, dict)
+            or set(row) != {CONF_GATEWAY_ADDRESS, CONF_BLUETOOTH_SOURCE}
+            or not all(isinstance(value, str) and value for value in row.values())
+            for row in listeners
+        )
+    ):
+        raise InvalidBackupError("Invalid Bluetooth gateway settings")
 
     library = backup.get("library")
     if not isinstance(library, dict) or library.get("address") != data[CONF_ADDRESS]:

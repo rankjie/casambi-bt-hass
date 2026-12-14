@@ -73,7 +73,7 @@ class CasambiBinarySensorEntity(BinarySensorEntity, CasambiNetworkEntity):
         """Subscribe to connectivity changes so status reflects live link state."""
         await super().async_added_to_hass()
         self._remove_connection_listener = self._api.register_connection_listener(
-            self._handle_connection_change
+            self._handle_connection_change, include_auxiliary=True
         )
 
     async def async_will_remove_from_hass(self) -> None:
@@ -87,6 +87,25 @@ class CasambiBinarySensorEntity(BinarySensorEntity, CasambiNetworkEntity):
     def is_on(self) -> bool:
         """Getter for state."""
         return self._api.available
+
+    @property
+    def extra_state_attributes(self) -> dict:
+        """Report listener assignments without changing the primary connectivity state."""
+        attributes = {}
+        if self._api.gateway_failover and not self._api.is_dongle_transport:
+            info = self._api.casa.connectionInfo
+            preferred = self._api.gateway_address
+            attributes["primary_gateway"] = {
+                "preferred_address": preferred,
+                "address": info["address"] if info else None,
+                "unit": info["gateway_unit"] if info else None,
+                "failover_active": bool(
+                    info and info["address"].upper() != preferred.upper()
+                ),
+            }
+        if self._api.listeners is not None:
+            attributes["auxiliary_gateways"] = self._api.listeners.status()
+        return attributes
 
     @property
     def available(self) -> bool:

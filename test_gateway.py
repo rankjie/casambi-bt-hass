@@ -7,6 +7,7 @@ import asyncio
 from dataclasses import dataclass
 import logging
 from pathlib import Path
+import time
 from types import SimpleNamespace
 import unittest
 from unittest.mock import AsyncMock, Mock, patch
@@ -16,6 +17,19 @@ import voluptuous as vol
 ROOT = Path(__file__).parent / "custom_components" / "casambi_bt"
 NETWORK = "11:22:33:44:55:66"
 NODE = "AA:BB:CC:DD:EE:02"
+TRANSPORT_CONSTANTS = {
+    "AUTO": "auto",
+    "CONF_GATEWAY_ADDRESS": "gateway_address",
+    "CONF_GATEWAY_FAILOVER": "gateway_failover",
+    "CONF_AUXILIARY_GATEWAYS": "auxiliary_gateways",
+    "CONF_BLUETOOTH_SOURCE": "bluetooth_source",
+    "CONF_TRANSPORT": "transport",
+    "CONF_DONGLE_PORT": "dongle_port",
+    "CONF_DONGLE_UNIT_ID": "dongle_unit_id",
+    "CONF_DONGLE_TX_ENABLED": "dongle_tx_enabled",
+    "TRANSPORT_BLUETOOTH": "bluetooth",
+    "TRANSPORT_DONGLE": "dongle",
+}
 
 
 def load_declarations(filename, names, namespace):
@@ -54,7 +68,7 @@ def node_payload(unit_id=2, network=NETWORK, protocol=11):
 def scanner_path(payload, rssi=-60, name="GATT proxy", connectable=True):
     """Represent the public BluetoothScannerDevice fields used by discovery."""
     return SimpleNamespace(
-        scanner=SimpleNamespace(name=name, connectable=connectable),
+        scanner=SimpleNamespace(name=name, source=f"source-{name}", connectable=connectable),
         advertisement=SimpleNamespace(manufacturer_data={963: payload}, rssi=rssi),
     )
 
@@ -65,6 +79,7 @@ def gateway_module(bluetooth):
         "gateway.py",
         {
             "Gateway",
+            "Receiver",
             "gateway_unit_id",
             "async_get_gateways",
         },
@@ -125,6 +140,10 @@ class GatewayDiscoveryTest(unittest.TestCase):
             (2, -57, "Meterboard"),
         )
         self.assertEqual(nodes[2].unit_id, None)
+        self.assertEqual(
+            [receiver.source for receiver in nodes[0].receivers],
+            ["source-Meterboard", "source-Living room"],
+        )
         self.assertTrue(
             bluetooth.async_discovered_service_info.call_args.kwargs["connectable"]
         )
@@ -169,6 +188,10 @@ class FlowBase:
         """Return the form contract for assertions."""
         return {"type": "form", **kwargs}
 
+    def async_show_menu(self, **kwargs):
+        """Return the transport menu for assertions."""
+        return {"type": "menu", **kwargs}
+
 
 class Select:
     """Expose selector options without importing HA's unrelated integrations."""
@@ -196,20 +219,22 @@ def flow_instance():
     )
     namespace = load_declarations(
         "config_flow.py",
-        {"ConfigFlow"},
+        {"ConfigFlow", "_gateway_schema", "_gateway_error"},
         {
             "config_entries": SimpleNamespace(
                 ConfigFlow=FlowBase, SOURCE_RECONFIGURE="reconfigure"
             ),
             "CONF_ADDRESS": "address",
             "CONF_PASSWORD": "password",
-            "CONF_GATEWAY_ADDRESS": "gateway_address",
+            **TRANSPORT_CONSTANTS,
             "DOMAIN": "casambi_bt",
             "USER_SCHEMA": vol.Schema({}),
             "REAUTH_SCHEMA": vol.Schema({}),
             "async_scanner_count": lambda *args, **kwargs: 1,
+            "async_current_scanners": lambda hass: [],
             "format_mac": lambda value: value,
             "async_get_gateways": gateways,
+            "_validate_cloud_input": AsyncMock(return_value=validation.return_value),
             "_validate_input": validation,
             "vol": vol,
             "_LOGGER": logging.getLogger(__name__),
@@ -217,6 +242,9 @@ def flow_instance():
                 SelectSelector=Select,
                 SelectSelectorConfig=dict,
                 SelectOptionDict=dict,
+                ObjectSelector=lambda _config: list,
+                ObjectSelectorConfig=dict,
+                ObjectSelectorField=dict,
                 SelectSelectorMode=SimpleNamespace(DROPDOWN="dropdown"),
             ),
         },
@@ -247,7 +275,9 @@ class GatewayFlowTest(unittest.IsolatedAsyncioTestCase):
             "password": "synthetic-password",
             "import_groups": False,
         }
-        form = await flow.async_step_user(data)
+        menu = await flow.async_step_cloud(data)
+        self.assertEqual(menu["menu_options"], ["gateway", "dongle_config"])
+        form = await flow.async_step_gateway()
         self.assertEqual(form["step_id"], "gateway")
         selector = next(iter(form["data_schema"].schema.values()))
         self.assertIn(
@@ -256,9 +286,12 @@ class GatewayFlowTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(form["data_schema"]({})["gateway_address"], NETWORK)
         result = await flow.async_step_gateway({"gateway_address": NODE})
         self.assertEqual(result["type"], "create_entry")
-        validation.assert_awaited_once_with(flow.hass, data)
+        selected = {**data, "transport": "bluetooth", "gateway_address": NODE}
+        validation.assert_awaited_once_with(
+            flow.hass, selected, clear_session=False, prefer_cache=True
+        )
         flow._async_create_casa_entry.assert_awaited_once_with(
-            "Synthetic network", NETWORK, {**data, "gateway_address": NODE}
+            "Synthetic network", NETWORK, selected
         )
 
     async def test_existing_entry_changes_only_gateway_and_schedules_reload(self):
@@ -277,6 +310,7 @@ class GatewayFlowTest(unittest.IsolatedAsyncioTestCase):
         flow.hass.data = {
             "casambi_bt": {
                 "existing": SimpleNamespace(
+                    is_classic_network=False,
                     casa=SimpleNamespace(
                         units=[SimpleNamespace(deviceId=2, name="Window")]
                     )
@@ -288,12 +322,12 @@ class GatewayFlowTest(unittest.IsolatedAsyncioTestCase):
                 address=NODE, unit_id=2, rssi=-57, scanner_name="Meterboard"
             )
         ]
-        form = await flow.async_step_reconfigure()
+        form = await flow.async_step_gateway()
         self.assertEqual(form["data_schema"]({})["gateway_address"], NETWORK)
         await flow.async_step_gateway({"gateway_address": NODE})
         flow.async_update_reload_and_abort.assert_called_once_with(
             entry,
-            data_updates={"gateway_address": NODE},
+            data_updates={"transport": "bluetooth", "gateway_address": NODE},
             reload_even_if_entry_is_unchanged=False,
         )
         validation.assert_not_awaited()
@@ -310,7 +344,7 @@ class GatewayFlowTest(unittest.IsolatedAsyncioTestCase):
                 entry_id="existing", data={"address": NETWORK, "gateway_address": NODE}
             )
         )
-        form = await flow.async_step_reconfigure()
+        form = await flow.async_step_gateway()
         self.assertEqual(form["data_schema"]({})["gateway_address"], NODE)
         form = await flow.async_step_gateway({"gateway_address": "AA:BB:CC:DD:EE:99"})
         self.assertEqual(form["errors"], {"base": "gateway_unavailable"})
@@ -318,7 +352,7 @@ class GatewayFlowTest(unittest.IsolatedAsyncioTestCase):
         await flow.async_step_gateway({"gateway_address": NETWORK})
         self.assertEqual(
             flow.async_update_reload_and_abort.call_args.kwargs["data_updates"],
-            {"gateway_address": NETWORK},
+            {"transport": "bluetooth", "gateway_address": NETWORK},
         )
 
     async def test_reauth_validates_full_saved_network_and_gateway(self):
@@ -362,12 +396,15 @@ class GatewayRuntimeTest(unittest.IsolatedAsyncioTestCase):
             {"CasambiApi"},
             {
                 "asyncio": asyncio,
+                "time": time,
                 "bluetooth": bluetooth,
                 "callback": lambda func: func,
                 "Casambi": Mock(return_value=casa),
                 "get_async_client": Mock(),
                 "get_cache_dir": Mock(),
-                "CONF_GATEWAY_ADDRESS": "gateway_address",
+                **TRANSPORT_CONSTANTS,
+                "client_for_source": lambda _addr, source: None if source == "auto" else source,
+                "POST_RECONNECT_GRACE_SECONDS": 15,
                 "DATA_NETWORK_EVENTS": "casambi_bt_network_events",
                 "_LOGGER": logging.getLogger(__name__),
                 "RECONNECT_BACKOFF_SECONDS": (3,),
@@ -378,7 +415,7 @@ class GatewayRuntimeTest(unittest.IsolatedAsyncioTestCase):
             },
         )
         entry = SimpleNamespace(entry_id="existing", data={"gateway_address": gateway} if gateway else {})
-        hass = Mock()
+        hass = Mock(is_stopping=False)
         hass.data = {"casambi_bt_network_events": Mock()}
         api = namespace["CasambiApi"](hass, entry, NETWORK, "synthetic-password")
         api._register_casambi_callbacks = Mock()
@@ -390,13 +427,15 @@ class GatewayRuntimeTest(unittest.IsolatedAsyncioTestCase):
         device = bluetooth.async_ble_device_from_address.return_value
         await api.connect()
         api.casa.connect.assert_awaited_once_with(
-            device, "synthetic-password", networkAddress=NETWORK
+            device, "synthetic-password", networkAddress=NETWORK,
+            forceOffline=False, preferCache=True, bleakClientClass=None,
         )
         self.assertEqual(
             bluetooth.async_register_callback.call_args.args[2],
             {"address": NODE, "connectable": True},
         )
         api.casa.connected = False
+        api._connected_event.clear()
 
         async def reconnect():
             api.casa.connected = True
@@ -430,6 +469,9 @@ class GatewayRuntimeTest(unittest.IsolatedAsyncioTestCase):
             bluetooth.async_ble_device_from_address.return_value,
             "synthetic-password",
             networkAddress=NETWORK,
+            forceOffline=False,
+            preferCache=True,
+            bleakClientClass=None,
         )
 
 

@@ -24,6 +24,7 @@ import voluptuous as vol
 from homeassistant import config_entries
 from homeassistant.components.bluetooth import (
     async_ble_device_from_address,
+    async_current_scanners,
     async_scanner_count,
 )
 from homeassistant.components.bluetooth.models import BluetoothServiceInfoBleak
@@ -39,18 +40,28 @@ from homeassistant.helpers.httpx_client import get_async_client
 from . import credentials_rejected, get_cache_dir
 from .backup import InvalidBackupError, async_restore_backup
 from .const import (
+    AUTO,
+    CONF_AUXILIARY_GATEWAYS,
     CONF_BACKUP,
+    CONF_BLUETOOTH_SOURCE,
     CONF_DONGLE_PORT,
     CONF_DONGLE_TX_ENABLED,
     CONF_DONGLE_UNIT_ID,
     CONF_GATEWAY_ADDRESS,
+    CONF_GATEWAY_FAILOVER,
     CONF_IMPORT_GROUPS,
     CONF_TRANSPORT,
     DOMAIN,
     TRANSPORT_BLUETOOTH,
     TRANSPORT_DONGLE,
 )
-from .gateway import async_get_gateways
+from .gateway import (
+    Gateway,
+    async_connect_with_failover,
+    async_device_on_source,
+    async_get_gateways,
+    client_for_source,
+)
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -144,6 +155,175 @@ def _build_dongle_config_schema(
     )
 
 
+def _gateway_schema(
+    gateways: list[Gateway],
+    receivers: dict[str, str],
+    unit_names: dict[int, str],
+    saved: Mapping[str, Any],
+    *,
+    classic: bool,
+) -> vol.Schema:
+    """Offer one primary and an ordered, editable list of independent listeners."""
+    network = saved[CONF_ADDRESS]
+    primary = saved.get(CONF_GATEWAY_ADDRESS, network)
+    source = saved.get(CONF_BLUETOOTH_SOURCE, AUTO)
+    listeners = saved.get(CONF_AUXILIARY_GATEWAYS, [])
+    automatic = selector.SelectOptionDict(value=AUTO, label="Auto")
+    nodes = []
+    auxiliary = [automatic]
+    for node in gateways:
+        name = (
+            f"#{node.unit_id} {unit_names.get(node.unit_id, '')}".strip()
+            if node.unit_id is not None
+            else node.address
+        )
+        label = f"{name} · {node.rssi} dBm · {node.scanner_name}"
+        if node.unit_id is not None:
+            label += f" · {node.address}"
+        option = selector.SelectOptionDict(value=node.address, label=label)
+        nodes.append(option)
+        if node.unit_id is not None and node.address != network:
+            auxiliary.append(option)
+    for address in (network, primary):
+        if not any(item["value"] == address for item in nodes):
+            nodes.insert(0, selector.SelectOptionDict(value=address, label=address))
+
+    # Keep offline pins editable, also when restoring a backup on a new host.
+    sources = {
+        key: f"{name} · {key}" if name != key else key
+        for key, name in receivers.items()
+    }
+    for row in listeners:
+        address = row[CONF_GATEWAY_ADDRESS]
+        if not any(item["value"] == address for item in auxiliary):
+            auxiliary.append(selector.SelectOptionDict(value=address, label=address))
+        key = row[CONF_BLUETOOTH_SOURCE]
+        if key != AUTO:
+            sources.setdefault(key, key)
+    if source != AUTO:
+        sources.setdefault(source, source)
+    receiver_options = [
+        automatic,
+        *(
+            selector.SelectOptionDict(value=key, label=label)
+            for key, label in sorted(sources.items(), key=lambda item: item[1])
+        ),
+    ]
+
+    def dropdown(options: list[selector.SelectOptionDict]) -> selector.SelectSelector:
+        return selector.SelectSelector(
+            selector.SelectSelectorConfig(
+                options=options,
+                mode=selector.SelectSelectorMode.DROPDOWN,
+                translation_key="bluetooth_choice",
+            )
+        )
+
+    schema: dict[Any, Any] = {
+        vol.Required(CONF_GATEWAY_ADDRESS, default=primary): dropdown(nodes),
+        vol.Optional(CONF_BLUETOOTH_SOURCE, default=source): dropdown(receiver_options),
+    }
+    if not classic:
+        schema[
+            vol.Optional(
+                CONF_GATEWAY_FAILOVER, default=saved.get(CONF_GATEWAY_FAILOVER, False)
+            )
+        ] = bool
+        schema[vol.Optional(CONF_AUXILIARY_GATEWAYS, default=listeners)] = (
+            selector.ObjectSelector(
+                selector.ObjectSelectorConfig(
+                    multiple=True,
+                    translation_key="auxiliary_gateway",
+                    label_field=CONF_GATEWAY_ADDRESS,
+                    description_field=CONF_BLUETOOTH_SOURCE,
+                    fields={
+                        CONF_GATEWAY_ADDRESS: selector.ObjectSelectorField(
+                            selector=dropdown(auxiliary),
+                            required=True,
+                            default=AUTO,
+                        ),
+                        CONF_BLUETOOTH_SOURCE: selector.ObjectSelectorField(
+                            selector=dropdown(receiver_options),
+                            required=True,
+                            default=AUTO,
+                        ),
+                    },
+                )
+            )
+        )
+    return vol.Schema(schema)
+
+
+def _gateway_error(
+    choices: Mapping[str, Any],
+    saved: Mapping[str, Any],
+    gateways: list[Gateway],
+    receivers: dict[str, str],
+) -> str | None:
+    """Validate new pins against a fresh scan while retaining unchanged offline pins."""
+    network = saved[CONF_ADDRESS]
+    current = saved.get(CONF_GATEWAY_ADDRESS, network)
+    primary = choices[CONF_GATEWAY_ADDRESS]
+    source = choices.get(CONF_BLUETOOTH_SOURCE, AUTO)
+    listeners = choices.get(CONF_AUXILIARY_GATEWAYS, [])
+    if not isinstance(listeners, list):
+        return "invalid_listener"
+    nodes = {node.address: node for node in gateways}
+    if primary not in nodes and primary not in (network, current):
+        return "gateway_unavailable"
+
+    def reachable(address: str, receiver: str) -> bool:
+        if receiver == AUTO:
+            return True
+        if receiver not in receivers:
+            return False
+        return address == AUTO or (
+            address in nodes
+            and any(path.source == receiver for path in nodes[address].receivers)
+        )
+
+    if (
+        (primary, source)
+        != (
+            current,
+            saved.get(CONF_BLUETOOTH_SOURCE, AUTO),
+        )
+        and not reachable(primary, source)
+        and not (
+            choices.get(CONF_GATEWAY_FAILOVER)
+            and any(
+                node.unit_id is not None and reachable(node.address, source)
+                for node in gateways
+            )
+        )
+    ):
+        return "receiver_unavailable"
+    addresses = {network, primary}
+    units = {nodes[primary].unit_id} if primary in nodes else set()
+    saved_listeners = saved.get(CONF_AUXILIARY_GATEWAYS, [])
+    for row in listeners:
+        address, receiver = row[CONF_GATEWAY_ADDRESS], row[CONF_BLUETOOTH_SOURCE]
+        node = nodes.get(address)
+        if address != AUTO:
+            if address in addresses or (node and node.unit_id in units):
+                return "duplicate_gateway"
+            addresses.add(address)
+            if node:
+                units.add(node.unit_id)
+        # Either field of an existing offline pin can be released independently.
+        if any(
+            address in (AUTO, old[CONF_GATEWAY_ADDRESS])
+            and receiver in (AUTO, old[CONF_BLUETOOTH_SOURCE])
+            for old in saved_listeners
+        ):
+            continue
+        if address != AUTO and (node is None or node.unit_id is None):
+            return "gateway_unavailable"
+        if not reachable(address, receiver):
+            return "receiver_unavailable"
+    return None
+
+
 def _error_key(err: Exception) -> str:
     """Map a failed connection attempt to a form error."""
     if isinstance(err, AuthenticationError):
@@ -172,6 +352,7 @@ async def _validate_cloud_input(
             "title": casa.networkName,
             "id": data[CONF_ADDRESS],
             "unit_names": {unit.deviceId: unit.name for unit in casa.units},
+            "classic": casa.rawNetworkData["network"]["protocolVersion"] < 10,
         }
     finally:
         await casa.disconnect()
@@ -222,12 +403,17 @@ async def _validate_input(
         finally:
             await casa.disconnect()
 
-    bt_device = async_ble_device_from_address(
-        hass, data.get(CONF_GATEWAY_ADDRESS, data[CONF_ADDRESS]), connectable=True
-    )
-
-    if not bt_device:
-        raise NetworkNotFoundError
+    address = data.get(CONF_GATEWAY_ADDRESS, data[CONF_ADDRESS])
+    source = data.get(CONF_BLUETOOTH_SOURCE, AUTO)
+    failover = data.get(CONF_GATEWAY_FAILOVER, False)
+    if not failover:
+        bt_device = (
+            async_ble_device_from_address(hass, address, connectable=True)
+            if source == AUTO
+            else async_device_on_source(hass, address, source)
+        )
+        if not bt_device:
+            raise NetworkNotFoundError
 
     # Clear only the cached session so credentials are freshly validated
     # without deleting working offline network keys if validation fails.
@@ -237,12 +423,16 @@ async def _validate_input(
         else:
             await casa.invalidateCache(data[CONF_ADDRESS])
     try:
-        await casa.connect(
-            bt_device,
-            data[CONF_PASSWORD],
-            networkAddress=data[CONF_ADDRESS],
-            preferCache=prefer_cache,
-        )
+        if failover:
+            await async_connect_with_failover(hass, casa, data, prefer_cache=prefer_cache)
+        else:
+            await casa.connect(
+                bt_device,
+                data[CONF_PASSWORD],
+                bleakClientClass=client_for_source(address, source),
+                networkAddress=data[CONF_ADDRESS],
+                preferCache=prefer_cache,
+            )
         return {
             "title": casa.networkName,
             "id": data[CONF_ADDRESS],
@@ -388,6 +578,10 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                     "title": title,
                     "id": data[CONF_ADDRESS],
                     "unit_names": {},
+                    "classic": int(
+                        backup["library"]["network"]["network"]["protocolVersion"]
+                    )
+                    < 10,
                 }
                 self._from_backup = True
                 return await self.async_step_transport()
@@ -519,23 +713,26 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
     async def async_step_gateway(
         self, user_input: dict[str, Any] | None = None
     ) -> FlowResult:
-        """Configure Bluetooth (BLE GATT) transport and select a same-network node."""
+        """Configure the control link and optional EVO switch listeners."""
         entry = None
         if self.source == config_entries.SOURCE_RECONFIGURE:
             entry = self._get_reconfigure_entry()
             data = entry.data
             api = self.hass.data.get(DOMAIN, {}).get(entry.entry_id)
             unit_names = {}
+            classic = api is not None and api.is_classic_network
             if api:
                 try:
                     unit_names = {unit.deviceId: unit.name for unit in api.casa.units}
-                except (ConnectionStateError, AttributeError):
+                except ConnectionStateError:
+                    # The entry can be reconfigured before its first successful connection.
                     unit_names = {}
         else:
             assert self._network_data is not None
             assert self._network_info is not None
             data = self._network_data
             unit_names = self._network_info["unit_names"]
+            classic = self._network_info.get("classic", False)
 
         if (
             entry is None
@@ -545,84 +742,69 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             return self.async_show_form(step_id="bluetooth_error")
 
         network_address = data[CONF_ADDRESS]
-        current = data.get(CONF_GATEWAY_ADDRESS, network_address)
         gateways = async_get_gateways(self.hass, network_address)
-        reachable = {node.address for node in gateways}
+        receivers = {
+            scanner.source: scanner.name
+            for scanner in async_current_scanners(self.hass)
+            if scanner.connectable
+        }
         errors: dict[str, str] = {}
         if user_input is not None:
-            selected = user_input[CONF_GATEWAY_ADDRESS]
-            if selected not in reachable and selected not in (network_address, current):
-                errors["base"] = "gateway_unavailable"
+            error = _gateway_error(user_input, data, gateways, receivers)
+            if error:
+                errors["base"] = error
             else:
+                fields = {
+                    CONF_TRANSPORT: TRANSPORT_BLUETOOTH,
+                    CONF_GATEWAY_ADDRESS: user_input[CONF_GATEWAY_ADDRESS],
+                }
+                source = user_input.get(CONF_BLUETOOTH_SOURCE, AUTO)
+                listeners = user_input.get(CONF_AUXILIARY_GATEWAYS, [])
+                failover = user_input.get(CONF_GATEWAY_FAILOVER, False)
+                if failover or CONF_GATEWAY_FAILOVER in data:
+                    fields[CONF_GATEWAY_FAILOVER] = failover
+                if source != AUTO or CONF_BLUETOOTH_SOURCE in data:
+                    fields[CONF_BLUETOOTH_SOURCE] = source
+                if listeners or CONF_AUXILIARY_GATEWAYS in data:
+                    fields[CONF_AUXILIARY_GATEWAYS] = listeners
                 if entry is None and not self._from_backup:
-                    probe_data = {
-                        **data,
-                        CONF_TRANSPORT: TRANSPORT_BLUETOOTH,
-                        CONF_GATEWAY_ADDRESS: selected,
-                    }
                     try:
                         await _validate_input(
                             self.hass,
-                            probe_data,
+                            {**data, **fields},
                             clear_session=False,
                             prefer_cache=True,
                         )
-                    except Exception as err:  # pylint: disable=broad-except
+                    except (
+                        AuthenticationError,
+                        CloudUnavailableError,
+                        NetworkOnlineUpdateNeededError,
+                        NetworkNotFoundError,
+                        BluetoothError,
+                        ProtocolError,
+                    ) as err:
                         errors["base"] = _error_key(err)
 
                 if not errors:
                     if entry is not None:
                         return self.async_update_reload_and_abort(
                             entry,
-                            data_updates={
-                                CONF_TRANSPORT: TRANSPORT_BLUETOOTH,
-                                CONF_GATEWAY_ADDRESS: selected,
-                            },
+                            data_updates=fields,
                             reload_even_if_entry_is_unchanged=False,
                         )
                     assert self._network_info is not None
                     return await self._async_create_casa_entry(
                         self._network_info["title"],
                         network_address,
-                        {
-                            **data,
-                            CONF_TRANSPORT: TRANSPORT_BLUETOOTH,
-                            CONF_GATEWAY_ADDRESS: selected,
-                        },
+                        {**data, **fields},
                     )
 
-        options = []
-        for node in gateways:
-            name = (
-                f"#{node.unit_id} {unit_names.get(node.unit_id, '')}".strip()
-                if node.unit_id is not None
-                else node.address
-            )
-            label = f"{name} · {node.rssi} dBm · {node.scanner_name}"
-            if node.unit_id is not None:
-                label += f" · {node.address}"
-            options.append(selector.SelectOptionDict(value=node.address, label=label))
-        if network_address not in reachable:
-            options.insert(
-                0,
-                selector.SelectOptionDict(value=network_address, label=network_address),
-            )
-        if current not in reachable and current != network_address:
-            options.insert(0, selector.SelectOptionDict(value=current, label=current))
-
+        schema = _gateway_schema(gateways, receivers, unit_names, data, classic=classic)
+        if user_input and isinstance(user_input.get(CONF_AUXILIARY_GATEWAYS, []), list):
+            schema = self.add_suggested_values_to_schema(schema, user_input)
         return self.async_show_form(
             step_id="gateway",
-            data_schema=vol.Schema(
-                {
-                    vol.Required(
-                        CONF_GATEWAY_ADDRESS, default=current
-                    ): selector.SelectSelector(
-                        selector.SelectSelectorConfig(
-                            options=options, mode=selector.SelectSelectorMode.DROPDOWN
-                        )
-                    ),
-                }
-            ),
+            data_schema=schema,
             description_placeholders={"network_address": network_address},
             errors=errors,
             last_step=True,

@@ -14,6 +14,9 @@ from custom_components.casambi_bt.backup import (
 )
 from custom_components.casambi_bt.config_flow import _validate_input
 from custom_components.casambi_bt.const import (
+    AUTO,
+    CONF_AUXILIARY_GATEWAYS,
+    CONF_BLUETOOTH_SOURCE,
     CONF_DONGLE_PORT,
     CONF_DONGLE_TX_ENABLED,
     CONF_DONGLE_UNIT_ID,
@@ -30,6 +33,7 @@ from homeassistant.data_entry_flow import FlowResultType
 
 ADDRESS = "11:22:33:44:55:66"
 DONGLE_PORT = "/dev/serial/by-id/usb-Casambi_RF_Mesh_Dongle-if00"
+LISTENERS = [{CONF_GATEWAY_ADDRESS: AUTO, CONF_BLUETOOTH_SOURCE: "proxy-a"}]
 
 
 async def test_dongle_api_connect_and_reconnect_skip_bluetooth(
@@ -47,6 +51,7 @@ async def test_dongle_api_connect_and_reconnect_skip_bluetooth(
             CONF_PASSWORD: "",
             CONF_IMPORT_GROUPS: True,
             CONF_TRANSPORT: TRANSPORT_DONGLE,
+            CONF_AUXILIARY_GATEWAYS: LISTENERS,
             CONF_DONGLE_PORT: DONGLE_PORT,
             CONF_DONGLE_TX_ENABLED: True,
             CONF_DONGLE_UNIT_ID: 248,
@@ -90,6 +95,7 @@ async def test_dongle_api_connect_and_reconnect_skip_bluetooth(
         await api.connect()
 
     assert api.available is True
+    assert api.listeners is None
     api.casa.connect.assert_awaited_once()
     call_args, call_kwargs = api.casa.connect.call_args
     assert call_args == (ADDRESS, "")
@@ -103,7 +109,7 @@ async def test_dongle_api_connect_and_reconnect_skip_bluetooth(
 
 
 async def test_config_flow_two_level_cloud_then_dongle(
-    hass, enable_custom_integrations
+    hass, enable_custom_integrations, mock_radio_setup
 ) -> None:
     """Level 1 picks source (cloud/backup), Level 2 picks transport (BLE/RF Mesh)."""
     result = await hass.config_entries.flow.async_init(
@@ -193,7 +199,7 @@ async def test_config_flow_two_level_cloud_then_dongle(
 
 
 async def test_reconfigure_switches_between_bluetooth_and_dongle(
-    hass, enable_custom_integrations
+    hass, enable_custom_integrations, mock_radio_setup
 ) -> None:
     """Existing Bluetooth entry can switch to Dongle and back via Reconfigure."""
     entry = MockConfigEntry(
@@ -205,6 +211,7 @@ async def test_reconfigure_switches_between_bluetooth_and_dongle(
             CONF_PASSWORD: "secret",
             CONF_IMPORT_GROUPS: True,
             CONF_GATEWAY_ADDRESS: ADDRESS,
+            CONF_AUXILIARY_GATEWAYS: LISTENERS,
         },
     )
     entry.add_to_hass(hass)
@@ -245,11 +252,16 @@ async def test_reconfigure_switches_between_bluetooth_and_dongle(
         assert entry.data[CONF_DONGLE_PORT] == DONGLE_PORT
         assert entry.data[CONF_DONGLE_TX_ENABLED] is False
         assert entry.data[CONF_DONGLE_UNIT_ID] == 240
+        assert entry.data[CONF_AUXILIARY_GATEWAYS] == LISTENERS
 
     # Switch Dongle -> Bluetooth
     with (
         patch(
             "custom_components.casambi_bt.config_flow.async_get_gateways",
+            return_value=[],
+        ),
+        patch(
+            "custom_components.casambi_bt.config_flow.async_current_scanners",
             return_value=[],
         ),
         patch.object(hass.config_entries, "async_reload", new=AsyncMock(return_value=True)),
@@ -262,12 +274,14 @@ async def test_reconfigure_switches_between_bluetooth_and_dongle(
             init2["flow_id"], {"next_step_id": "gateway"}
         )
         assert form2["step_id"] == "gateway"
+        assert form2["data_schema"]({})[CONF_AUXILIARY_GATEWAYS] == LISTENERS
         done2 = await hass.config_entries.flow.async_configure(
             form2["flow_id"], {CONF_GATEWAY_ADDRESS: ADDRESS}
         )
         assert done2["type"] is FlowResultType.ABORT
         assert entry.data[CONF_TRANSPORT] == TRANSPORT_BLUETOOTH
         assert entry.data[CONF_GATEWAY_ADDRESS] == ADDRESS
+        assert entry.data[CONF_AUXILIARY_GATEWAYS] == LISTENERS
 
 
 async def test_validate_input_dongle_bypasses_bluetooth(hass, tmp_path) -> None:

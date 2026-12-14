@@ -37,6 +37,7 @@ EVENT_FIELDS = frozenset(
         "source",
         "sensor_tag",
         "source_stream",
+        "listener_unit",
         "packet_type",
         "opcode",
         "opcode_name",

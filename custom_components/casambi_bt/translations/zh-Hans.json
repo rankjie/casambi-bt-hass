@@ -54,10 +54,13 @@
         }
       },
       "gateway": {
-        "title": "接入节点",
-        "description": "选择用于 GATT 连接的节点。{network_address} 使用网络地址；选择具体节点后，断线重连也会继续使用该节点。信号为打开页面时可连接蓝牙接收器的读数。",
+        "title": "蓝牙连接",
+        "description": "主节点负责控制网络 {network_address}。可添加 EVO 辅助节点监听无线按键。自动选择时优先在不同区域挑选信号好的节点。",
         "data": {
-          "gateway_address": "接入节点"
+          "gateway_address": "主节点",
+          "bluetooth_source": "主节点蓝牙接收器",
+          "gateway_failover": "主节点不可用时自动切换节点",
+          "auxiliary_gateways": "辅助监听连接"
         }
       }
     },
@@ -69,7 +72,10 @@
       "gateway_unavailable": "所选节点当前已不可达，请选择其他节点或网络地址。",
       "dongle_not_found": "请选择或输入有效的 nRF52840 USB 串口设备路径。",
       "invalid_backup": "该文件不是 Casambi Bluetooth 备份。",
-      "cloud_unavailable": "无法连接 Casambi 云端，且本地没有该网络的缓存。"
+      "cloud_unavailable": "无法连接 Casambi 云端，且本地没有该网络的缓存。",
+      "duplicate_gateway": "每条连接需要使用不同的节点，请更换重复节点或选「自动」。",
+      "receiver_unavailable": "所选蓝牙接收器当前无法连接该节点，请更换接收器或选「自动」。",
+      "invalid_listener": "请逐条添加辅助连接，每条选择一个节点和一个接收器。"
     },
     "abort": {
       "already_configured": "此网络已配置。",
@@ -91,6 +97,23 @@
           "normal": "正常",
           "was_overheated": "曾经过热",
           "overheated": "正在过热"
+        }
+      }
+    }
+  },
+  "selector": {
+    "bluetooth_choice": {
+      "options": {
+        "auto": "自动"
+      }
+    },
+    "auxiliary_gateway": {
+      "fields": {
+        "gateway_address": {
+          "name": "辅助节点"
+        },
+        "bluetooth_source": {
+          "name": "蓝牙接收器"
         }
       }
     }

@@ -645,7 +645,8 @@ async def test_full_entry_reload_keeps_archive_identity_and_one_gatt_client(
     hass.config.config_dir = str(tmp_path)
     instances = []
 
-    def radio_client(*_args):
+    def radio_client(*_args, reconnectOnSend=True):
+        assert reconnectOnSend is True
         casa = Mock(
             connected=True,
             networkName="Synthetic network",

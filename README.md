@@ -66,8 +66,9 @@ automations, and event history:
 
 - **Bluetooth (BLE GATT node):** Lists connectable Bluetooth nodes with names, unit IDs,
   MAC addresses, and strongest snapshot RSSI. Selecting the network address retains
-  Casambi's network-level connection behavior; selecting an individual node pins the
-  GATT target across reconnects.
+  Casambi's network-level connection behavior. An individual node remains the
+  GATT target by default. Leave **Primary Bluetooth receiver** on **Auto**
+  for Home Assistant's usual routing or select a specific adapter or proxy.
 - **nRF52840 USB RF Mesh Dongle:** Connects directly to the Casambi Evolution 2.4 GHz
   RF mesh over USB serial using a flashed nRF52840 dongle (e.g. Makerdiary / GeeekPi
   nRF52840 MDK USB Dongle with UF2 drag-and-drop bootloader, firmware in
@@ -86,6 +87,46 @@ continue working identically.
 The integration requires Home Assistant 2026.9 or newer and a matching
 `casambi-bt-revamped` library build. Install the matching library and integration
 builds together.
+
+### Primary Bluetooth failover (EVO)
+
+In **Reconfigure → Bluetooth**, enable **Switch nodes if the primary is
+unavailable** to let another node in the same network take over control.
+This option is off by default. Leave **Primary Bluetooth receiver** on **Auto**
+to allow another adapter or proxy to take over too. A selected receiver stays
+fixed even during failover.
+
+At startup and on reconnect, HA tries the preferred node first, then other
+reachable nodes by signal strength. Nodes reserved for manual listeners are
+last. Listeners release their slots before reconnection and restart after the
+primary connects. If all receivers are full, HA waits and retries.
+
+A healthy replacement stays connected until the next reconnect. The original
+selection is saved. The **Status** sensor shows the preferred address, active
+address, unit and failover state in `primary_gateway`.
+
+### Auxiliary Bluetooth listeners (EVO)
+
+Open **Reconfigure → Bluetooth → Auxiliary listeners** and add one row per extra
+connection. Each row defaults to **Auto** for both the Casambi node and Bluetooth
+receiver. You can pin either field or both. To improve reception near a particular
+switch, try a mains-powered node in that room. Remove all rows to return to a
+single connection. Existing entries start with no listeners.
+
+Each listener needs a different EVO node and one free connection on a local
+Bluetooth adapter or an active Bluetooth proxy. Receivers can be shared. A
+receive-only scanner or an nRF52840 running the RF Mesh firmware cannot open
+these connections. If a pinned receiver is unavailable, the row waits for it.
+The network's **Status** sensor shows the actual node and receiver for each row
+in `auxiliary_gateways`.
+
+Auto checks signal strength at connection time. It favors HA device areas
+with less coverage, then less-used receivers, among nodes within 10 dB of
+the strongest link and at least −75 dBm. Links at −65 dBm or stronger always
+qualify. When all links are weaker than −75 dBm, Auto takes the strongest.
+Assign areas to the Casambi devices in HA for better coverage. Signal strength
+alone cannot determine where a node sits. A dropped link retries independently
+and healthy links stay in place.
 
 ### Offline start and backup files
 
@@ -134,6 +175,7 @@ Physical switches fire events for automations:
 > **Known limitation (wireless/battery switches):** On short clicks (~130–200 ms), wireless switches may occasionally miss `button_press` events over BLE GATT (even with EVO `flags=0x03` enabled). Evolution firmware stores non-unique `ButtonEvent` frames (`target_type=0x06`, `unique=0`) in a per-button slot where a quick `release` can overwrite an un-flushed `press` before GATT delivers it, and mains-powered nodes only mirror `NotifyInput` (`target_type=0x12`) for `release`/`hold` (not `press`).
 >
 > **How to mitigate:**
+> - **Add an auxiliary Bluetooth listener** on another EVO node. It can supply a real press that the primary missed. Commands, state updates, holds, releases and press durations stay on the primary connection.
 > - **Trigger short-press automations on `button_release` instead of `button_press`** — `release` is backed by both `ButtonEvent` and `NotifyInput` and is far more reliable on wireless switches.
 > - **Pin the GATT connection to a nearby mains node** (Settings → Devices & Services → Casambi Bluetooth → Reconfigure → Bluetooth → choose a mains luminaire close to the switch) to reduce mesh hops and overwrite latency.
 > - **Switch to the nRF52840 USB RF Mesh Dongle path** (Reconfigure → nRF52840 USB RF Mesh Dongle) to receive raw on-air RF mesh packets directly without gateway slot overwrites.
@@ -154,6 +196,11 @@ changes; `source="invocation"` preserves received type 7 frames:
 Raw protocol indices are retained and reports from the two switch sources are not merged
 into one physical click. Existing `casambi_bt_switch_event` automations keep their
 semantic API and ignore non-switch invocations.
+
+An accepted auxiliary press carries `listener_unit` in the viewer and in
+`casambi_bt_switch_event`. This identifies the first node that delivered the
+press. Later primary copies can still appear in the raw network archive.
+Use `casambi_bt_switch_event` for one automation trigger per action.
 
 The **Casambi** sidebar panel (`/casambi-events`, administrator accounts) shows
 these observations over HA's authenticated WebSocket connection. Switch rows

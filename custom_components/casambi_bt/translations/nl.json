@@ -16,7 +16,10 @@
             "gateway_unavailable": "Het gekozen knooppunt is niet meer bereikbaar. Kies een ander knooppunt of het netwerkadres.",
             "dongle_not_found": "Selecteer of vul een geldige USB-seriële poort in voor de nRF52840-dongle.",
             "invalid_backup": "Dit bestand is geen Casambi Bluetooth-back-up.",
-            "cloud_unavailable": "De Casambi-cloud is niet bereikbaar en het netwerk staat niet in de cache."
+            "cloud_unavailable": "De Casambi-cloud is niet bereikbaar en het netwerk staat niet in de cache.",
+            "duplicate_gateway": "Kies voor elke verbinding een ander knooppunt of kies Automatisch.",
+            "receiver_unavailable": "De gekozen Bluetooth-ontvanger kan dit knooppunt nu niet bereiken. Kies een andere ontvanger of Automatisch.",
+            "invalid_listener": "Voeg elke luisterverbinding apart toe met een knooppunt en een ontvanger."
         },
         "step": {
             "user": {
@@ -66,10 +69,13 @@
                 }
             },
             "gateway": {
-                "title": "Verbindingsknooppunt",
-                "description": "Kies een GATT-knooppunt. {network_address} gebruikt het netwerkadres; afzonderlijke knooppunten blijven na opnieuw verbinden geselecteerd. De signaalwaarden zijn een momentopname van Bluetooth-ontvangers die verbindingen ondersteunen.",
+                "title": "Bluetooth-verbindingen",
+                "description": "Alleen het hoofdknooppunt bedient {network_address}. Extra EVO-knooppunten vangen draadloze knopdrukken op. Automatische selectie geeft de voorkeur aan sterke signalen in verschillende ruimtes.",
                 "data": {
-                    "gateway_address": "Verbindingsknooppunt"
+                    "gateway_address": "Hoofdknooppunt",
+                    "bluetooth_source": "Bluetooth-ontvanger voor het hoofdknooppunt",
+                    "gateway_failover": "Automatisch wisselen als het hoofdknooppunt niet beschikbaar is",
+                    "auxiliary_gateways": "Extra luisterverbindingen"
                 }
             }
         }
@@ -85,6 +91,23 @@
                     "normal": "Normaal",
                     "was_overheated": "Eerder oververhit",
                     "overheated": "Oververhit"
+                }
+            }
+        }
+    },
+    "selector": {
+        "bluetooth_choice": {
+            "options": {
+                "auto": "Automatisch"
+            }
+        },
+        "auxiliary_gateway": {
+            "fields": {
+                "gateway_address": {
+                    "name": "Knooppunt"
+                },
+                "bluetooth_source": {
+                    "name": "Bluetooth-ontvanger"
                 }
             }
         }

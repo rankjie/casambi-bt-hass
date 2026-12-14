@@ -7,6 +7,7 @@ Switch button press/release events are fired as Home Assistant events that can b
 - **Event Data**:
   - `entry_id`: The config entry ID
   - `unit_id`: The Casambi unit ID that sent the event
+  - `listener_unit` (optional): The auxiliary EVO node that delivered the first accepted copy of a press. The original switch is still identified by `unit_id`.
   - `button`: Button number (1-4, matching Casambi app)
   - `action`: Event type - one of:
     - `"button_press"`
@@ -82,7 +83,9 @@ Bluetooth is still best-effort, and while the Casambi protocol includes mesh ret
 **Recommended mitigations for wireless switches:**
 1. **Use `button_release` instead of `button_press`** for short-press automations whenever firing on finger-up is acceptable (the supplied blueprints already work well with release/hold patterns).
 2. **Pin the GATT connection node near the switch** via **Settings → Devices & Services → Casambi Bluetooth → Reconfigure**, selecting a mains-powered Casambi unit physically close to the wireless switch to minimize relay delay.
-3. Wired switches report both `press` (`0x01`) and `release` (`0x02`) via `NotifyInput` and are not affected by this wireless press asymmetry.
+3. **Add [auxiliary Bluetooth listeners](../README.md#auxiliary-bluetooth-listeners-evo)** to hear presses from several EVO nodes at once. All links share the switch decoder. Listeners only contribute genuine `ButtonEvent` presses, so a press missed by every node stays missing.
+
+Wired switches report both `press` (`0x01`) and `release` (`0x02`) via `NotifyInput` and are not affected by this wireless press asymmetry.
 
 ## Example Event Data
 Here are examples of different switch events in Home Assistant:

@@ -54,10 +54,13 @@
         }
       },
       "gateway": {
-        "title": "Connection node",
-        "description": "Choose a GATT node. {network_address} uses the network address; individual nodes stay selected after reconnects. Signal readings are a snapshot from connectable Bluetooth receivers.",
+        "title": "Bluetooth connections",
+        "description": "Only the primary node controls {network_address}. Optional EVO listeners capture wireless button presses. Auto favors strong signals in different areas.",
         "data": {
-          "gateway_address": "Connection node"
+          "gateway_address": "Primary node",
+          "bluetooth_source": "Primary Bluetooth receiver",
+          "gateway_failover": "Switch nodes if the primary is unavailable",
+          "auxiliary_gateways": "Auxiliary listeners"
         }
       }
     },
@@ -68,7 +71,10 @@
       "gateway_unavailable": "The selected node is no longer reachable. Choose another node or the network address.",
       "dongle_not_found": "Please select or enter a valid USB serial port for the nRF52840 dongle.",
       "invalid_backup": "This file isn't a Casambi Bluetooth backup.",
-      "cloud_unavailable": "The Casambi cloud can't be reached and the network isn't cached."
+      "cloud_unavailable": "The Casambi cloud can't be reached and the network isn't cached.",
+      "duplicate_gateway": "Use a different node for each connection, or choose Auto.",
+      "receiver_unavailable": "The selected Bluetooth receiver cannot currently reach this node. Choose another receiver or Auto.",
+      "invalid_listener": "Add each listener as a separate node and receiver pair."
     },
     "abort": {
       "unknown": "[%key:common::config_flow::error::unknown%]",
@@ -90,6 +96,23 @@
           "normal": "Normal",
           "was_overheated": "Previously overheated",
           "overheated": "Overheated"
+        }
+      }
+    }
+  },
+  "selector": {
+    "bluetooth_choice": {
+      "options": {
+        "auto": "Auto"
+      }
+    },
+    "auxiliary_gateway": {
+      "fields": {
+        "gateway_address": {
+          "name": "Node"
+        },
+        "bluetooth_source": {
+          "name": "Bluetooth receiver"
         }
       }
     }

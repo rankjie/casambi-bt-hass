@@ -165,6 +165,10 @@ async def cloud(hass, tmp_path, enable_custom_integrations):
                 {"return_value": []},
             ),
             (
+                "custom_components.casambi_bt.config_flow.async_current_scanners",
+                {"return_value": []},
+            ),
+            (
                 "custom_components.casambi_bt.bluetooth.async_register_callback",
                 {"return_value": Mock()},
             ),
@@ -315,6 +319,41 @@ async def test_backup_without_password_never_contacts_the_cloud(
     assert cloud.requests == []
 
 
+async def test_offline_backup_keeps_listener_rows_without_receivers(
+    hass, cloud, hass_client, tmp_path
+) -> None:
+    """Keep automatic slots and manual pins editable even when restoring without BLE."""
+    entry = await _add_entry(hass, PASSWORD)
+    rows = [
+        {"gateway_address": "auto", "bluetooth_source": "auto"},
+        {"gateway_address": "AA:BB:CC:DD:EE:02", "bluetooth_source": "receiver-b"},
+    ]
+    hass.config_entries.async_update_entry(
+        entry,
+        data={
+            **entry.data,
+            "bluetooth_source": "receiver-a",
+            "gateway_failover": True,
+            "auxiliary_gateways": rows,
+        },
+    )
+    backup = await (await _download(hass_client, entry.entry_id)).json()
+    await _fresh_install(hass, entry)
+    cloud.radio.device = None
+    cloud.radio.scanners = 0
+    cloud.requests.clear()
+    with patch(
+        "custom_components.casambi_bt.gateway.bluetooth.async_current_scanners", return_value=[]
+    ):
+        result = await _import(hass, tmp_path, json.dumps(backup))
+        assert result["type"] is FlowResultType.CREATE_ENTRY
+        assert result["data"]["auxiliary_gateways"] == rows
+        assert result["data"]["bluetooth_source"] == "receiver-a"
+        assert result["data"]["gateway_failover"] is True
+        await hass.async_block_till_done(wait_background_tasks=True)
+    assert cloud.requests == []
+
+
 async def test_invalid_backup_files_are_rejected(
     hass, cloud, hass_client, tmp_path
 ) -> None:
@@ -327,12 +366,18 @@ async def test_invalid_backup_files_are_rejected(
     other_network["entry"]["address"] = "AA:AA:AA:AA:AA:AA"
     broken_network = json.loads(json.dumps(backup))
     del broken_network["library"]["network"]
+    broken_listeners = json.loads(json.dumps(backup))
+    broken_listeners["entry"]["auxiliary_gateways"] = [{"bluetooth_source": "auto"}]
+    broken_failover = json.loads(json.dumps(backup))
+    broken_failover["entry"]["gateway_failover"] = "false"
     for content in (
         "not json",
         "[]",
         json.dumps(backup["library"]),
         json.dumps(other_network),
         json.dumps(broken_network),
+        json.dumps(broken_listeners),
+        json.dumps(broken_failover),
     ):
         result = await _import(hass, tmp_path, content)
         assert result["errors"] == {"base": "invalid_backup"}, content[:40]

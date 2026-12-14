@@ -11,6 +11,10 @@ PLATFORMS = [Platform.BINARY_SENSOR, Platform.BUTTON, Platform.COVER, Platform.L
 
 CONF_IMPORT_GROUPS: Final = "import_groups"
 CONF_GATEWAY_ADDRESS: Final = "gateway_address"
+CONF_GATEWAY_FAILOVER: Final = "gateway_failover"
+CONF_BLUETOOTH_SOURCE: Final = "bluetooth_source"
+CONF_AUXILIARY_GATEWAYS: Final = "auxiliary_gateways"
+AUTO: Final = "auto"
 CONF_BACKUP: Final = "backup"
 CONF_TRANSPORT: Final = "transport"
 CONF_DONGLE_PORT: Final = "dongle_port"

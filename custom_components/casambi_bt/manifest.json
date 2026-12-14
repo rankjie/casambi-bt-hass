@@ -27,7 +27,7 @@
   "integration_type": "hub",
   "iot_class": "local_push",
   "requirements": [
-    "casambi-bt-revamped==0.5.1"
+    "casambi-bt-revamped==0.6.1"
   ],
-  "version": "1.11.1"
+  "version": "1.12.1"
 }

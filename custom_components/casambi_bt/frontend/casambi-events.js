@@ -412,7 +412,7 @@ class CasambiEventsPanel extends HTMLElement {
     const desc = inputText(event, this.s);
     this.$("detail-description").textContent = event.type === "invocation" && typeTag ? `${typeTag} · ${desc}` : desc;
     const fields=this.$("detail-fields"); fields.replaceChildren();
-    const keys=["timestamp","source","source_stream","unit_id","button","button_index","input_action","control","numeric_value","opcode","opcode_name","origin_unit_id","origin_counter","origin_handle","target","target_type","target_type_name","target_id","target_name","target_units","age","lifetime","invocation_flags","rf_rssi_dbm","rf_channel_mhz","rf_src_unit","packet_sequence","arrival_sequence","interpreted_payload_hex","connection_id"];
+    const keys=["timestamp","source","source_stream","listener_unit","unit_id","button","button_index","input_action","control","numeric_value","opcode","opcode_name","origin_unit_id","origin_counter","origin_handle","target","target_type","target_type_name","target_id","target_name","target_units","age","lifetime","invocation_flags","rf_rssi_dbm","rf_channel_mhz","rf_src_unit","packet_sequence","arrival_sequence","interpreted_payload_hex","connection_id"];
     if ((event._copyCount || 1) > 1) {
       const dt=document.createElement("dt"), dd=document.createElement("dd");
       dt.textContent=this.s.retransmissions; dd.textContent=`×${event._copyCount}`;

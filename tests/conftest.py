@@ -1,5 +1,7 @@
 """Isolated HA runtime fixtures; no live account or credential cache is used."""
 
+from unittest.mock import AsyncMock, patch
+
 import pytest
 
 from custom_components.casambi_bt import http, websocket_api
@@ -8,6 +10,25 @@ from custom_components.casambi_bt.network_events import (
     NetworkEventsManager,
 )
 from homeassistant.setup import async_setup_component
+
+
+@pytest.fixture
+def mock_radio_setup():
+    """Keep config flows with synthetic receivers off the host Bluetooth and USB buses."""
+    with (
+        patch(
+            "homeassistant.components.bluetooth.async_setup",
+            new=AsyncMock(return_value=True),
+        ),
+        patch(
+            "homeassistant.components.bluetooth_adapters.async_setup",
+            new=AsyncMock(return_value=True),
+        ),
+        patch(
+            "homeassistant.components.usb.async_setup", new=AsyncMock(return_value=True)
+        ),
+    ):
+        yield
 
 
 @pytest.fixture
