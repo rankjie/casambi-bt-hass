@@ -15,6 +15,7 @@ OpCode.SetState. The other controls keep their current values.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from typing import Final, cast
 
@@ -152,4 +153,11 @@ class CasambiMotoResetButton(CasambiUnitEntity, ButtonEntity):
             return
         raw = bytearray(unit.state.raw_state)
         _write_bits(raw, _RESET_OFFSET, 1, 1)
+        await _send_raw_state(self._api, unit, raw)
+
+        # Release the reset bit again so the next press triggers a new reset.
+        await asyncio.sleep(2)
+        if unit.state is not None and unit.state.raw_state is not None:
+            raw = bytearray(unit.state.raw_state)
+        _write_bits(raw, _RESET_OFFSET, 1, 0)
         await _send_raw_state(self._api, unit, raw)
