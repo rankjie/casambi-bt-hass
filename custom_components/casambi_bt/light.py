@@ -269,6 +269,16 @@ class CasambiLightUnit(CasambiLight, CasambiUnitEntity):
             state.colorsource = ColorSource.XY
             set_state = True
 
+        # formalighting Moto: SetState would overwrite Pan/Tilt/Speed with
+        # defaults, so change only the level.
+        if set_state and set(kwargs) <= {ATTR_BRIGHTNESS, "transition"}:
+            from .moto_controls import is_formalighting_moto
+
+            if is_formalighting_moto(unit):
+                level = kwargs[ATTR_BRIGHTNESS]
+                await self._api.async_send(lambda: self._api.casa.setLevel(unit, level))
+                return
+
         if set_state:
             try:
                 await self._api.async_send(
