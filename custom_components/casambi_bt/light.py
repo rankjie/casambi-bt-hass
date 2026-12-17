@@ -50,6 +50,10 @@ def _is_cover_unit(unit: Unit) -> bool:
     Cover units are identified by having an EXT/ mode (externally controlled
     actuator) combined with a DIMMER control (position feedback).
     """
+    from .moto_controls import is_formalighting_moto
+
+    if is_formalighting_moto(unit):
+        return False
     controls = {c.type for c in unit.unitType.controls}
     return unit.unitType.mode.startswith("EXT/") and UnitControlType.DIMMER in controls
 
@@ -264,6 +268,16 @@ class CasambiLightUnit(CasambiLight, CasambiUnitEntity):
             state.xy = kwargs[ATTR_XY_COLOR]
             state.colorsource = ColorSource.XY
             set_state = True
+
+        # formalighting Moto: SetState would overwrite Pan/Tilt/Speed with
+        # defaults, so change only the level.
+        if set_state and set(kwargs) <= {ATTR_BRIGHTNESS, "transition"}:
+            from .moto_controls import is_formalighting_moto
+
+            if is_formalighting_moto(unit):
+                level = kwargs[ATTR_BRIGHTNESS]
+                await self._api.async_send(lambda: self._api.casa.setLevel(unit, level))
+                return
 
         if set_state:
             try:

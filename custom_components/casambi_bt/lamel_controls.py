@@ -67,6 +67,8 @@ _TEMP_MAX: Final = 30.0             # °C
 
 def _is_lamel_intelligent(unit: Unit) -> bool:
     """Return True for a Winsol Lamel Intelligent (Star) — has DIMMER+SLIDER+ONOFF."""
+    if "formalighting" in (unit.unitType.manufacturer or "").lower():
+        return False
     ctypes = {c.type for c in unit.unitType.controls}
     return (
         unit.unitType.mode.startswith("EXT/")
