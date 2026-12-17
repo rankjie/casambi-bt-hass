@@ -59,6 +59,10 @@ async def async_setup_entry(
     from .lamel_controls import async_setup_entry_number
     await async_setup_entry_number(hass, config_entry, async_add_entities)
 
+    # formalighting Moto: Pan / Tilt / Speed
+    from .moto_controls import async_setup_entry_number as moto_numbers
+    await moto_numbers(hass, config_entry, async_add_entities)
+
 
 class TypedNumberEntityDescription(TypedEntityDescription, NumberEntityDescription):
     """Describes a CasambiVerticalNumberUnit."""

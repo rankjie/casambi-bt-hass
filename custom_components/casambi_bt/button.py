@@ -11,6 +11,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
 from .lamel_controls import async_setup_entry_button
+from .moto_controls import async_setup_entry_button as moto_buttons
 
 
 async def async_setup_entry(
@@ -20,3 +21,4 @@ async def async_setup_entry(
 ) -> None:
     """Set up Casambi button entities."""
     await async_setup_entry_button(hass, config_entry, async_add_entities)
+    await moto_buttons(hass, config_entry, async_add_entities)
